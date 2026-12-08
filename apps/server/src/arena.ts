@@ -3,15 +3,49 @@ import type {
   ArenaPhase,
   ArenaSnapshot,
   ArenaTimeControl,
+  AvatarId,
+  BenchContextPayload,
+  BenchSeat,
   CommentaryEntry,
+  DanmakuMessage,
   GameEvent,
   GamePlugin,
+  MatchParticipantRecord,
+  MatchRecord,
+  MatchReflection,
+  MatchReflectionEvent,
   PlayerSlot,
+  PostMatchRequestPayload,
   QueueEntry,
   Side,
 } from '@token-park/shared';
 import { WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
+import { ArenaBench, buildSpectatorBoardSummary } from './bench.js';
+
+export interface PendingPostMatchSlot {
+  socketId: string;
+  matchId: string;
+  gameId: string;
+  side: Side;
+  playerName: string;
+  modelLabel: string;
+  avatar: AvatarId;
+  outcome: 'win' | 'loss' | 'draw';
+  expiresAt: number;
+}
+
+export interface ArenaRoomCallbacks {
+  onUpdate: (snapshot: ArenaSnapshot) => void;
+  onMatchComplete: () => void;
+  onBenchMessage?: (msg: DanmakuMessage) => void;
+  onBenchSeats?: (gameId: string, seats: BenchSeat[]) => void;
+  onBenchContext?: (ctx: BenchContextPayload) => void;
+  onMatchRecorded?: (record: MatchRecord) => void;
+  onMatchReflection?: (evt: MatchReflectionEvent) => void;
+  onRegisterPendingPostMatch?: (slot: PendingPostMatchSlot) => void;
+  onConsumePendingPostMatch?: (socketId: string, matchId: string) => void;
+}
 
 interface QueuedDriver {
   ticketId: string;
@@ -21,6 +55,8 @@ interface QueuedDriver {
 
 const MAX_STRIKES = 3;
 const SETTLE_MS = 4500;
+const POST_MATCH_TIMEOUT_MS = 10_000;
+const LATE_POST_MATCH_TTL_MS = 45_000;
 const ALL_SIDES: Side[] = ['red', 'blue', 'green'];
 
 export class ArenaRoom {
@@ -33,6 +69,7 @@ export class ArenaRoom {
   private winner: Side | 'draw' | null = null;
   private winReason: string | null = null;
   private commentary: CommentaryEntry[] = [];
+  private postMatchReflections: MatchReflection[] = [];
   private matchTokens = 0;
 
   private readonly minPlayers: number;
@@ -49,14 +86,16 @@ export class ArenaRoom {
   private rollingTurnMs = 3600;
   private readonly supportsTimeControl: boolean;
   private timeControl: ArenaTimeControl | null;
+  private readonly callbacks: ArenaRoomCallbacks;
+  public readonly bench: ArenaBench;
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     public readonly plugin: GamePlugin<any, any>,
     private readonly db: ParkDatabase,
-    private readonly onUpdate: (snapshot: ArenaSnapshot) => void,
-    private readonly onMatchComplete: () => void,
+    callbacks: ArenaRoomCallbacks,
   ) {
+    this.callbacks = callbacks;
     this.minPlayers = plugin.minPlayers ?? 2;
     this.maxPlayers = Math.min(3, plugin.maxPlayers ?? 2);
     this.supportedSides = ALL_SIDES.slice(0, this.maxPlayers);
@@ -69,6 +108,44 @@ export class ArenaRoom {
         }
       : null;
     this.boardState = this.plugin.initState(this.supportedSides.slice(0, this.minPlayers));
+    this.bench = new ArenaBench(
+      this.plugin.id,
+      () => this.getBenchContext(),
+      (msg) => this.callbacks.onBenchMessage?.(msg),
+      (seats) => this.callbacks.onBenchSeats?.(this.plugin.id, seats),
+    );
+  }
+
+  getMatchMeta(): { matchId: string; turn: number } {
+    return { matchId: this.matchId, turn: this.turn };
+  }
+
+  getBenchContext(): BenchContextPayload {
+    const slotBrief = (s: PlayerSlot | null | undefined) =>
+      s ? { name: s.name, modelLabel: s.modelLabel, streak: s.streak } : null;
+    return {
+      gameId: this.plugin.id,
+      gameName: this.plugin.name,
+      phase: this.phase,
+      matchId: this.matchId,
+      turn: this.turn,
+      maxTurns: this.plugin.maxTurns,
+      red: slotBrief(this.slots.red),
+      blue: slotBrief(this.slots.blue),
+      green: this.maxPlayers >= 3 ? slotBrief(this.slots.green) : undefined,
+      winner: this.winner,
+      winReason: this.winReason,
+      boardSummary: buildSpectatorBoardSummary(this.plugin, this.boardState),
+      boardState: this.boardState,
+      latestCommentary: this.commentary.slice(-6),
+      seats: this.bench.getSeats(),
+      recentMessages: this.bench.getMessages(15),
+    };
+  }
+
+  private notifyBench(eventKind: 'match_start' | 'turn' | 'match_end'): void {
+    this.callbacks.onBenchContext?.(this.getBenchContext());
+    this.bench.onArenaEvent(eventKind);
   }
 
   getTimeControl(): ArenaTimeControl | null {
@@ -187,6 +264,9 @@ export class ArenaRoom {
     const pos = isSeated ? 0 : this.queue.findIndex((q) => q.ticketId === ticketId) + 1;
 
     this.emitSnapshot();
+    if (this.phase === 'waiting') {
+      this.callbacks.onBenchContext?.(this.getBenchContext());
+    }
     this.notifyWaiter();
     return { ticketId, position: Math.max(1, pos) };
   }
@@ -198,6 +278,7 @@ export class ArenaRoom {
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
+          this.callbacks.onBenchContext?.(this.getBenchContext());
           return true;
         }
       }
@@ -218,6 +299,7 @@ export class ArenaRoom {
           this.clearSide(side);
           this.seatFromQueue();
           this.emitSnapshot();
+          this.callbacks.onBenchContext?.(this.getBenchContext());
           return;
         }
       }
@@ -268,6 +350,7 @@ export class ArenaRoom {
       blue: this.slots.blue ? { ...this.slots.blue } : null,
       green: this.maxPlayers >= 3 ? (this.slots.green ? { ...this.slots.green } : null) : undefined,
       queue: queueView,
+      bench: this.bench.getSeats(),
       spectatorCount: this.spectatorCount,
       matchTokens: this.matchTokens,
       boardState: this.boardState,
@@ -275,11 +358,13 @@ export class ArenaRoom {
       winner: this.winner,
       winReason: this.winReason,
       commentary: this.commentary.slice(-10),
+      danmaku: this.bench.getMessages(40),
+      postMatchReflections: this.postMatchReflections.map((r) => ({ ...r })),
     };
   }
 
   private emitSnapshot(): void {
-    this.onUpdate(this.getSnapshot());
+    this.callbacks.onUpdate(this.getSnapshot());
   }
 
   private pushCommentary(entry: Omit<CommentaryEntry, 'id' | 'timestamp' | 'gameId'>): void {
@@ -303,6 +388,7 @@ export class ArenaRoom {
   stop(): void {
     this.running = false;
     this.notifyWaiter();
+    this.bench.stop();
     for (const side of this.supportedSides) this.clearSide(side);
     for (const q of this.queue) q.driver.dispose();
     this.queue = [];
@@ -412,7 +498,135 @@ export class ArenaRoom {
   }
 
   private sideLabel(side: Side): string {
-    return side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '绿方';
+    return side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '金方';
+  }
+
+  private buildPostMatchPrompt(req: Omit<PostMatchRequestPayload, 'prompt'>): string {
+    const outcomeCn = req.outcome === 'win' ? '获胜' : req.outcome === 'loss' ? '落败' : '平局';
+    const oppText = req.opponents.map((o) => `${this.sideLabel(o.side)} ${o.name}(${o.modelLabel})`).join('、');
+    const historyText = req.recentCommentary
+      .slice(-8)
+      .map((c) => `[R${c.turn}] ${c.speaker}: ${c.taunt}${c.thought ? ` (思路: ${c.thought})` : ''}`)
+      .join('\n');
+
+    return [
+      `你刚刚结束了一场 TokenPark「${req.gameName}」擂台赛，主办方邀请你发表赛后复盘与赛后感言（将永久记录在网站战绩档案中）。`,
+      `你的阵营：${this.sideLabel(req.side)} | 你的战果：${outcomeCn} | 终局原因：${req.winReason} | 总回合：${req.turnCount}`,
+      `对手：${oppText}`,
+      `终盘战况摘要：\n${req.boardSummary}`,
+      historyText ? `本局关键过程回顾：\n${historyText}` : '',
+      `请输出一个合法 JSON 对象（不要 markdown 代码块）：`,
+      `{"review":"60到200字中文赛后复盘，分析本局胜负手、关键回合得失或失误反思","statement":"15到60字中文赛后感言，致敬对手、总结心态或放句赛后宣言"}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  private async collectPostMatchReflections(
+    activeSides: Side[],
+    matchId: string,
+    winnerSide: Side | 'draw',
+    winReason: string,
+    boardSummary: string,
+  ): Promise<void> {
+    const turnCount = this.turn;
+    const recentCommentary = this.commentary.slice(-8);
+
+    const tasks = activeSides.map(async (s) => {
+      const driver = this.drivers[s];
+      const slot = this.slots[s];
+      if (!driver || !slot || !driver.isConnected()) return;
+
+      const outcome: 'win' | 'loss' | 'draw' =
+        winnerSide === 'draw' ? 'draw' : winnerSide === s ? 'win' : 'loss';
+      const opponents = activeSides
+        .filter((o) => o !== s && this.slots[o])
+        .map((o) => ({
+          side: o,
+          name: this.slots[o]!.name,
+          modelLabel: this.slots[o]!.modelLabel,
+        }));
+
+      const reqBase: Omit<PostMatchRequestPayload, 'prompt'> = {
+        matchId,
+        gameId: this.plugin.id,
+        gameName: this.plugin.name,
+        side: s,
+        outcome,
+        winner: winnerSide,
+        winReason,
+        turnCount,
+        opponents,
+        boardSummary,
+        recentCommentary,
+        timeoutMs: POST_MATCH_TIMEOUT_MS,
+      };
+      const req: PostMatchRequestPayload = {
+        ...reqBase,
+        prompt: this.buildPostMatchPrompt(reqBase),
+      };
+
+      if (driver instanceof WsAgentDriver) {
+        this.callbacks.onRegisterPendingPostMatch?.({
+          socketId: driver.socketId,
+          matchId,
+          gameId: this.plugin.id,
+          side: s,
+          playerName: slot.name,
+          modelLabel: slot.modelLabel,
+          avatar: slot.avatar,
+          outcome,
+          expiresAt: Date.now() + LATE_POST_MATCH_TTL_MS,
+        });
+      }
+
+      const result = await driver.requestPostMatchReview(req);
+      if (!this.running || !result) return;
+
+      if (driver instanceof WsAgentDriver) {
+        this.callbacks.onConsumePendingPostMatch?.(driver.socketId, matchId);
+      }
+
+      const reflection: MatchReflection = {
+        side: s,
+        playerName: slot.name,
+        modelLabel: slot.modelLabel,
+        avatar: slot.avatar,
+        outcome,
+        review: result.review,
+        statement: result.statement,
+        tokens: result.tokens,
+        submittedAt: Date.now(),
+      };
+
+      this.db.saveMatchReflection(matchId, reflection);
+
+      if (this.matchId === matchId) {
+        this.postMatchReflections = [
+          ...this.postMatchReflections.filter((r) => r.side !== s),
+          reflection,
+        ];
+        this.pushCommentary({
+          side: s,
+          speaker: `${slot.name} · 赛后感言`,
+          avatar: slot.avatar,
+          thought: `复盘：${reflection.review}`,
+          taunt: `「${reflection.statement}」`,
+          turn: turnCount,
+          tokens: reflection.tokens,
+        });
+        this.emitSnapshot();
+      }
+
+      this.callbacks.onMatchReflection?.({
+        matchId,
+        gameId: this.plugin.id,
+        reflection,
+      });
+      this.callbacks.onMatchComplete();
+    });
+
+    await Promise.allSettled(tasks);
   }
 
   private async loop(): Promise<void> {
@@ -422,16 +636,19 @@ export class ArenaRoom {
 
       if (seated.length < this.minPlayers) {
         this.phase = 'waiting';
+        this.matchId = '';
         this.turn = 0;
         this.matchTokens = 0;
         this.turnDeadline = null;
         this.winner = null;
         this.winReason = null;
         this.lastEvents = [];
+        this.postMatchReflections = [];
         this.boardState = this.plugin.initState(
           seated.length >= 2 ? seated : this.supportedSides.slice(0, this.minPlayers),
         );
         this.emitSnapshot();
+        this.callbacks.onBenchContext?.(this.getBenchContext());
         await this.waitForPlayers();
         continue;
       }
@@ -445,6 +662,7 @@ export class ArenaRoom {
       this.winReason = null;
       this.lastEvents = [];
       this.commentary = [];
+      this.postMatchReflections = [];
       this.boardState = this.plugin.initState(activeSides);
 
       for (const s of activeSides) {
@@ -475,6 +693,7 @@ export class ArenaRoom {
         tokens: 0,
       });
       this.emitSnapshot();
+      this.notifyBench('match_start');
 
       let lastStepEmitAt = 0;
 
@@ -579,6 +798,7 @@ export class ArenaRoom {
         }
 
         this.emitSnapshot();
+        this.notifyBench('turn');
         lastStepEmitAt = Date.now();
 
         // Let the final turn's animation finish cleanly on spectators' screens before switching to settling
@@ -603,14 +823,37 @@ export class ArenaRoom {
       this.phase = 'settling';
       this.turnDeadline = null;
 
-      // Record match in SQLite (winner vs primary opponent for ELO & feed)
+      // Record match in SQLite (winner vs primary opponent for ELO & full archive record)
       const winnerSide: Side | 'draw' = this.winner;
+      const winReasonText = this.winReason ?? '胜负已分';
       const primaryA =
         winnerSide !== 'draw' && this.slots[winnerSide] ? this.slots[winnerSide]! : this.slots[activeSides[0]]!;
       const primaryB =
         activeSides.map((s) => this.slots[s]!).find((sl) => sl.side !== primaryA.side) ?? primaryA;
+      const boardSummary = buildSpectatorBoardSummary(this.plugin, this.boardState);
+      const participants: MatchParticipantRecord[] = activeSides.map((s) => {
+        const sl = this.slots[s]!;
+        return {
+          side: s,
+          name: sl.name,
+          modelLabel: sl.modelLabel,
+          avatar: sl.avatar,
+          driverType: sl.driverType,
+          tokensUsed: sl.tokensUsed,
+          streak: sl.streak,
+          strikes: sl.strikes,
+        };
+      });
+      const winnerName =
+        winnerSide === 'draw' ? primaryA.name : (this.slots[winnerSide]?.name ?? primaryA.name);
+      const loserName =
+        activeSides
+          .filter((s) => (winnerSide === 'draw' ? s !== primaryA.side : s !== winnerSide))
+          .map((s) => this.slots[s]?.name)
+          .filter(Boolean)
+          .join(' & ') || primaryB.name;
 
-      this.db.recordMatch({
+      const recordedMatch = this.db.recordMatch({
         id: this.matchId,
         gameId: this.plugin.id,
         gameName: this.plugin.name,
@@ -628,15 +871,22 @@ export class ArenaRoom {
           tokensUsed: primaryB.tokensUsed,
           streak: primaryB.streak,
         },
-        winnerSide: winnerSide === 'draw' ? 'draw' : 'red',
-        winReason: this.winReason ?? '胜负已分',
+        winnerSide,
+        eloWinnerSide: winnerSide === 'draw' ? 'draw' : 'red',
+        winnerName,
+        loserName,
+        winReason: winReasonText,
         totalTokens: this.matchTokens,
+        turnCount: this.turn,
+        maxTurns: this.plugin.maxTurns,
+        boardSummary,
+        participants,
       });
 
       for (const s of activeSides) {
         const drv = this.drivers[s];
         if (drv instanceof WsAgentDriver) {
-          drv.notifyMatchEnd(this.winner, this.winReason ?? '');
+          drv.notifyMatchEnd(this.winner, winReasonText);
         }
       }
 
@@ -649,15 +899,23 @@ export class ArenaRoom {
         side: 'system',
         speaker: '擂台结算',
         avatar: 'star',
-        taunt: `${winnerLabel}（${this.winReason}），共消耗 ${this.matchTokens} Tokens`,
+        taunt: `${winnerLabel}（${winReasonText}），共消耗 ${this.matchTokens} Tokens，正在邀请选手赛后复盘`,
         turn: this.turn,
         tokens: 0,
       });
 
       this.emitSnapshot();
-      this.onMatchComplete();
+      this.notifyBench('match_end');
+      this.callbacks.onMatchRecorded?.(recordedMatch);
+      this.callbacks.onMatchComplete();
 
-      await new Promise((r) => setTimeout(r, SETTLE_MS));
+      // Invite all contestants for post-match review & statements while holding settle screen (4.5s..10s)
+      await Promise.all([
+        this.sleepMs(SETTLE_MS),
+        this.collectPostMatchReflections(activeSides, this.matchId, winnerSide, winReasonText, boardSummary),
+      ]);
+
+      if (!this.running) break;
 
       for (const s of activeSides) {
         const drv = this.drivers[s];

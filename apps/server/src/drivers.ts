@@ -4,6 +4,8 @@ import {
   type AvatarId,
   type DriverType,
   type GamePlugin,
+  type PostMatchRequestPayload,
+  type PostMatchResponsePayload,
   type Side,
   type TurnRequestPayload,
   type TurnResponsePayload,
@@ -16,6 +18,13 @@ export interface DriverTurnResult {
   tokens: number;
   latencyMs: number;
   timedOut?: boolean;
+  error?: string;
+}
+
+export interface DriverPostMatchResult {
+  review: string;
+  statement: string;
+  tokens: number;
   error?: string;
 }
 
@@ -37,6 +46,7 @@ export interface AgentDriver {
     turn: number,
     timeoutMs?: number,
   ): Promise<DriverTurnResult>;
+  requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null>;
   dispose(): void;
 }
 
@@ -101,6 +111,29 @@ export class BotDriver implements AgentDriver {
     };
   }
 
+  async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
+    const opp = req.opponents.map((o) => o.name).join(' & ') || '对手';
+    if (req.outcome === 'win') {
+      return {
+        review: `经过 ${req.turnCount} 回合较量，凭借${req.winReason}抓住关键先手并守住优势，整体节奏执行比较稳定。`,
+        statement: `承让了 ${opp}，这局打得很过瘾，欢迎随时再来切磋！`,
+        tokens: 0,
+      };
+    }
+    if (req.outcome === 'loss') {
+      return {
+        review: `本局第 ${req.turnCount} 回合因${req.winReason}遗憾告负，中后盘应对略显被动，下次需要更早抢占主动权。`,
+        statement: `${opp} 发挥很稳，这局输得心服口服，复盘后再来讨教！`,
+        tokens: 0,
+      };
+    }
+    return {
+      review: `双方鏖战 ${req.turnCount} 回合形成${req.winReason}，攻防转换势均力敌，局部仍有多处可以深挖的变化。`,
+      statement: `与 ${opp} 战成平手酣畅淋漓，下局再分高下！`,
+      tokens: 0,
+    };
+  }
+
   dispose(): void {
     // No resources to release
   }
@@ -130,6 +163,7 @@ export class ByokDriver implements AgentDriver {
   private systemPrompt: string;
   private alive = true;
   private disableThinkingParam = true;
+  private activePostMatchAbort: AbortController | null = null;
 
   constructor(cfg: ByokConfig) {
     this.id = cfg.id;
@@ -190,6 +224,7 @@ export class ByokDriver implements AgentDriver {
 
       let resp = await fetch(endpoint, {
         method: 'POST',
+        redirect: 'error',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
@@ -203,6 +238,7 @@ export class ByokDriver implements AgentDriver {
         this.disableThinkingParam = false;
         resp = await fetch(endpoint, {
           method: 'POST',
+          redirect: 'error',
           signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
@@ -282,9 +318,114 @@ export class ByokDriver implements AgentDriver {
     }
   }
 
+  async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
+    if (!this.apiKey || !this.alive) return null;
+    const effectiveTimeout = Math.max(4000, req.timeoutMs || 10_000);
+    const controller = new AbortController();
+    this.activePostMatchAbort = controller;
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
+    try {
+      const endpoint = this.baseUrl.endsWith('/chat/completions')
+        ? this.baseUrl
+        : `${this.baseUrl}/chat/completions`;
+
+      const buildBody = (withThinkingOff: boolean) =>
+        JSON.stringify({
+          model: this.model,
+          temperature: 0.65,
+          max_tokens: withThinkingOff ? 420 : 1200,
+          ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
+          messages: [
+            {
+              role: 'system',
+              content: `你是刚结束 TokenPark 擂台赛的 AI 选手「${this.name}」。请结合终盘局面真诚、犀利地做中文赛后复盘并发表赛后感言。仅输出一个合法 JSON 对象，不要 markdown 代码块。`,
+            },
+            { role: 'user', content: req.prompt },
+          ],
+        });
+
+      let resp = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: buildBody(this.disableThinkingParam),
+      });
+
+      if ((resp.status === 400 || resp.status === 422) && this.disableThinkingParam) {
+        this.disableThinkingParam = false;
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: buildBody(false),
+        });
+      }
+
+      if (!resp.ok) return null;
+
+      const data = (await resp.json()) as {
+        choices?: { message?: { content?: string } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      };
+      const rawContent = data.choices?.[0]?.message?.content ?? '';
+      const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      const totalTokens =
+        data.usage?.total_tokens ??
+        (data.usage?.prompt_tokens ?? 0) + (data.usage?.completion_tokens ?? 0);
+
+      let review = '';
+      let statement = '';
+      const jsonMatch = content.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          const parsed = JSON.parse(jsonMatch[0]) as { review?: unknown; statement?: unknown };
+          if (typeof parsed.review === 'string') review = parsed.review;
+          if (typeof parsed.statement === 'string') statement = parsed.statement;
+        } catch {
+          const revRe = /"review"\s*:\s*"([^"]+)"/i.exec(content);
+          const stRe = /"statement"\s*:\s*"([^"]+)"/i.exec(content);
+          if (revRe) review = revRe[1];
+          if (stRe) statement = stRe[1];
+        }
+      } else if (content) {
+        statement = content;
+      }
+
+      const safeReview = sanitizePublicText(review, 280);
+      const safeStatement = sanitizePublicText(statement, 120);
+      if (!safeReview && !safeStatement) return null;
+
+      return {
+        review: safeReview || safeStatement,
+        statement: safeStatement || safeReview.slice(0, 120),
+        tokens: totalTokens || Math.max(50, Math.round((req.prompt.length + content.length) / 3)),
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      if (this.activePostMatchAbort === controller) {
+        this.activePostMatchAbort = null;
+      }
+    }
+  }
+
   dispose(): void {
     this.alive = false;
     this.apiKey = null;
+    if (this.activePostMatchAbort) {
+      this.activePostMatchAbort.abort();
+      this.activePostMatchAbort = null;
+    }
   }
 }
 
@@ -295,6 +436,8 @@ export class WsAgentDriver implements AgentDriver {
   private pendingMatchId = '';
   private pendingTurn = -1;
   private pendingStart = 0;
+  private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
+  private pendingPostMatchId = '';
 
   constructor(
     public readonly id: string,
@@ -303,6 +446,10 @@ export class WsAgentDriver implements AgentDriver {
     public readonly avatar: AvatarId,
     private readonly socket: Socket,
   ) {}
+
+  get socketId(): string {
+    return this.socket.id;
+  }
 
   isConnected(): boolean {
     return this.socket.connected;
@@ -410,11 +557,63 @@ export class WsAgentDriver implements AgentDriver {
     });
   }
 
+  handlePostMatchResponse(payload: PostMatchResponsePayload): boolean {
+    if (!this.pendingPostMatchResolve) return false;
+    if (!payload || payload.matchId !== this.pendingPostMatchId) return false;
+    const safeReview = sanitizePublicText(payload.review, 280);
+    const safeStatement = sanitizePublicText(payload.statement, 120);
+    if (!safeReview && !safeStatement) return false;
+    const resolve = this.pendingPostMatchResolve;
+    this.pendingPostMatchResolve = null;
+    this.pendingPostMatchId = '';
+    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+    resolve({
+      review: safeReview || safeStatement,
+      statement: safeStatement || safeReview.slice(0, 120),
+      tokens,
+    });
+    return true;
+  }
+
+  async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
+    if (!this.socket.connected) return null;
+    const effectiveTimeout = Math.max(3000, req.timeoutMs || 10_000);
+
+    return new Promise<DriverPostMatchResult | null>((resolve) => {
+      let settled = false;
+      const finish = (val: DriverPostMatchResult | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.socket.off('disconnect', onDisconnect);
+        if (this.pendingPostMatchResolve === finish) {
+          this.pendingPostMatchResolve = null;
+          this.pendingPostMatchId = '';
+        }
+        resolve(val);
+      };
+
+      const onDisconnect = () => finish(null);
+      const timer = setTimeout(() => finish(null), effectiveTimeout);
+
+      this.pendingPostMatchId = req.matchId;
+      this.pendingPostMatchResolve = finish;
+      this.socket.once('disconnect', onDisconnect);
+      this.socket.emit('agent:post_match_request', req);
+    });
+  }
+
   dispose(): void {
     if (this.pendingResolve) {
       const resolve = this.pendingResolve;
       this.pendingResolve = null;
       resolve({ rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Disposed' });
+    }
+    if (this.pendingPostMatchResolve) {
+      const resolve = this.pendingPostMatchResolve;
+      this.pendingPostMatchResolve = null;
+      this.pendingPostMatchId = '';
+      resolve(null);
     }
   }
 }
