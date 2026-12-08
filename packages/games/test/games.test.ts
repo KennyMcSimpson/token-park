@@ -52,17 +52,23 @@ describe('Xiangqi Plugin', () => {
 });
 
 describe('KOF Plugin', () => {
-  it('resolves guard counter against jab and heavy guard break', () => {
+  it('resolves guard counter against light, throw guard-break, and clash', () => {
     let state = kofPlugin.initState();
-    // Bring fighters to distance 1
     state.red.pos = 4;
     state.blue.pos = 5;
-    const res1 = kofPlugin.step(state, { red: 'JAB', blue: 'GUARD' });
-    expect(res1.nextState.red.hp).toBe(84);
+    const res1 = kofPlugin.step(state, { red: 'LIGHT', blue: 'GUARD' });
+    expect(res1.nextState.red.hp).toBe(88);
     expect(res1.nextState.blue.hp).toBe(100);
 
-    const res2 = kofPlugin.step(res1.nextState, { red: 'HEAVY', blue: 'GUARD' });
-    expect(res2.nextState.blue.hp).toBe(84);
+    const res2 = kofPlugin.step(res1.nextState, { red: 'THROW', blue: 'GUARD' });
+    expect(res2.nextState.blue.hp).toBe(80);
+
+    // Fireball clash at distance >= 2
+    const clashState = kofPlugin.initState();
+    const res3 = kofPlugin.step(clashState, { red: 'FIREBALL', blue: 'FIREBALL' });
+    expect(res3.nextState.red.hp).toBe(100);
+    expect(res3.nextState.blue.hp).toBe(100);
+    expect(res3.nextState.lastSummary?.callout).toBe('CLASH!');
   });
 
   it('runs demo bot until KO or turn limit', () => {
