@@ -7,6 +7,9 @@ import {
   type FeedItem,
   type HeatmapPoint,
   type LeaderboardRow,
+  type MatchParticipantRecord,
+  type MatchRecord,
+  type MatchReflection,
   type Side,
 } from '@token-park/shared';
 
@@ -17,9 +20,18 @@ export interface MatchRecordInput {
   red: { name: string; modelLabel: string; avatar: AvatarId; tokensUsed: number; streak: number };
   blue: { name: string; modelLabel: string; avatar: AvatarId; tokensUsed: number; streak: number };
   winnerSide: Side | 'draw';
+  eloWinnerSide?: 'red' | 'blue' | 'draw';
+  winnerName?: string;
+  loserName?: string;
   winReason: string;
   totalTokens: number;
+  turnCount?: number;
+  maxTurns?: number;
+  boardSummary?: string;
+  participants?: MatchParticipantRecord[];
 }
+
+const SIDE_ORDER: Record<Side, number> = { red: 0, blue: 1, green: 2 };
 
 export class ParkDatabase {
   private db: DatabaseSync;
@@ -55,12 +67,54 @@ export class ParkDatabase {
         finished_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS match_reflections (
+        match_id TEXT NOT NULL,
+        side TEXT NOT NULL,
+        player_name TEXT NOT NULL,
+        model_label TEXT NOT NULL,
+        avatar TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        review TEXT NOT NULL,
+        statement TEXT NOT NULL,
+        tokens INTEGER NOT NULL DEFAULT 0,
+        submitted_at INTEGER NOT NULL,
+        PRIMARY KEY (match_id, side)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_match_reflections_match ON match_reflections(match_id);
+
       CREATE TABLE IF NOT EXISTS daily_tokens (
         date TEXT PRIMARY KEY,
         tokens INTEGER NOT NULL DEFAULT 0,
         matches INTEGER NOT NULL DEFAULT 0
       );
     `);
+
+    this.migrateMatchesSchema();
+  }
+
+  private migrateMatchesSchema(): void {
+    const cols = new Set(
+      (this.db.prepare('PRAGMA table_info(matches)').all() as Record<string, unknown>[]).map((c) => String(c.name)),
+    );
+    if (!cols.has('turn_count')) {
+      this.db.exec('ALTER TABLE matches ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!cols.has('max_turns')) {
+      this.db.exec('ALTER TABLE matches ADD COLUMN max_turns INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!cols.has('board_summary')) {
+      this.db.exec("ALTER TABLE matches ADD COLUMN board_summary TEXT NOT NULL DEFAULT '';");
+    }
+    if (!cols.has('participants_json')) {
+      this.db.exec("ALTER TABLE matches ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!cols.has('winner_name')) {
+      this.db.exec("ALTER TABLE matches ADD COLUMN winner_name TEXT NOT NULL DEFAULT '';");
+    }
+    if (!cols.has('loser_name')) {
+      this.db.exec("ALTER TABLE matches ADD COLUMN loser_name TEXT NOT NULL DEFAULT '';");
+    }
   }
 
   private ensurePlayer(name: string, modelLabel: string, avatar: AvatarId): LeaderboardRow {
@@ -103,7 +157,7 @@ export class ParkDatabase {
     };
   }
 
-  recordMatch(input: MatchRecordInput): void {
+  recordMatch(input: MatchRecordInput): MatchRecord {
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
 
@@ -119,13 +173,14 @@ export class ParkDatabase {
     let blueLosses = blueRow.losses;
     let blueDraws = blueRow.draws;
 
-    if (input.winnerSide === 'red') {
+    const eloSide = input.eloWinnerSide ?? (input.winnerSide === 'blue' ? 'blue' : input.winnerSide === 'draw' ? 'draw' : 'red');
+    if (eloSide === 'red') {
       const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, false);
       redElo += winnerDelta;
       blueElo = Math.max(800, blueElo + loserDelta);
       redWins += 1;
       blueLosses += 1;
-    } else if (input.winnerSide === 'blue') {
+    } else if (eloSide === 'blue') {
       const { winnerDelta, loserDelta } = computeEloDelta(blueRow.elo, redRow.elo, false);
       blueElo += winnerDelta;
       redElo = Math.max(800, redElo + loserDelta);
@@ -171,20 +226,68 @@ export class ParkDatabase {
       input.blue.name,
     );
 
+    const participants: MatchParticipantRecord[] =
+      input.participants && input.participants.length > 0
+        ? input.participants
+        : [
+            {
+              side: 'red',
+              name: input.red.name,
+              modelLabel: input.red.modelLabel,
+              avatar: input.red.avatar,
+              driverType: 'ws',
+              tokensUsed: input.red.tokensUsed,
+              streak: input.red.streak,
+              strikes: 0,
+            },
+            {
+              side: 'blue',
+              name: input.blue.name,
+              modelLabel: input.blue.modelLabel,
+              avatar: input.blue.avatar,
+              driverType: 'ws',
+              tokensUsed: input.blue.tokensUsed,
+              streak: input.blue.streak,
+              strikes: 0,
+            },
+          ];
+
+    const winnerName =
+      input.winnerName ??
+      (input.winnerSide === 'blue'
+        ? input.blue.name
+        : input.winnerSide === 'green'
+          ? participants.find((p) => p.side === 'green')?.name ?? input.red.name
+          : input.red.name);
+    const loserName =
+      input.loserName ??
+      (input.winnerSide === 'blue' ? input.red.name : input.blue.name);
+
+    const turnCount = input.turnCount ?? 0;
+    const maxTurns = input.maxTurns ?? 0;
+    const boardSummary = input.boardSummary ?? '';
+
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO matches (id, game_id, game_name, red_name, blue_name, winner_side, win_reason, tokens, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO matches
+         (id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
         input.gameId,
         input.gameName,
-        input.red.name,
-        input.blue.name,
+        participants.find((p) => p.side === 'red')?.name ?? input.red.name,
+        participants.find((p) => p.side === 'blue')?.name ?? input.blue.name,
         input.winnerSide,
+        winnerName,
+        loserName,
         input.winReason,
         input.totalTokens,
+        turnCount,
+        maxTurns,
+        boardSummary,
+        JSON.stringify(participants),
         now,
       );
 
@@ -194,6 +297,179 @@ export class ParkDatabase {
          ON CONFLICT(date) DO UPDATE SET tokens = tokens + excluded.tokens, matches = matches + 1`,
       )
       .run(today, input.totalTokens);
+
+    return {
+      id: input.id,
+      gameId: input.gameId,
+      gameName: input.gameName,
+      turnCount,
+      maxTurns,
+      winnerSide: input.winnerSide,
+      winnerName,
+      loserName,
+      winReason: input.winReason,
+      totalTokens: input.totalTokens,
+      boardSummary,
+      participants,
+      reflections: [],
+      finishedAt: now,
+    };
+  }
+
+  saveMatchReflection(matchId: string, reflection: MatchReflection): boolean {
+    const exists = this.db.prepare('SELECT id FROM matches WHERE id = ?').get(matchId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!exists) return false;
+
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO match_reflections
+         (match_id, side, player_name, model_label, avatar, outcome, review, statement, tokens, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        matchId,
+        reflection.side,
+        reflection.playerName,
+        reflection.modelLabel,
+        reflection.avatar,
+        reflection.outcome,
+        reflection.review,
+        reflection.statement,
+        reflection.tokens,
+        reflection.submittedAt,
+      );
+    return true;
+  }
+
+  private hydrateMatchRow(r: Record<string, unknown>, reflections: MatchReflection[]): MatchRecord {
+    const winnerSide = r.winner_side as Side | 'draw';
+    const redName = String(r.red_name);
+    const blueName = String(r.blue_name);
+
+    let participants: MatchParticipantRecord[] = [];
+    try {
+      const parsed = JSON.parse(String(r.participants_json || '[]')) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        participants = parsed as MatchParticipantRecord[];
+      }
+    } catch {
+      participants = [];
+    }
+    if (participants.length === 0) {
+      participants = [
+        { side: 'red', name: redName, modelLabel: '-', avatar: 'whale', driverType: 'ws', tokensUsed: 0, streak: 0, strikes: 0 },
+        { side: 'blue', name: blueName, modelLabel: '-', avatar: 'fox', driverType: 'ws', tokensUsed: 0, streak: 0, strikes: 0 },
+      ];
+    }
+
+    const storedWinner = String(r.winner_name || '');
+    const storedLoser = String(r.loser_name || '');
+    const winnerName = storedWinner || (winnerSide === 'blue' ? blueName : redName);
+    const loserName = storedLoser || (winnerSide === 'blue' ? redName : blueName);
+
+    return {
+      id: String(r.id),
+      gameId: String(r.game_id),
+      gameName: String(r.game_name),
+      turnCount: Number(r.turn_count ?? 0),
+      maxTurns: Number(r.max_turns ?? 0),
+      winnerSide,
+      winnerName,
+      loserName,
+      winReason: String(r.win_reason),
+      totalTokens: Number(r.tokens ?? 0),
+      boardSummary: String(r.board_summary ?? ''),
+      participants,
+      reflections: [...reflections].sort((a, b) => (SIDE_ORDER[a.side] ?? 9) - (SIDE_ORDER[b.side] ?? 9)),
+      finishedAt: Number(r.finished_at),
+    };
+  }
+
+  private loadReflectionsForMatches(matchIds: string[]): Map<string, MatchReflection[]> {
+    const map = new Map<string, MatchReflection[]>();
+    if (matchIds.length === 0) return map;
+    const placeholders = matchIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT match_id, side, player_name, model_label, avatar, outcome, review, statement, tokens, submitted_at
+         FROM match_reflections
+         WHERE match_id IN (${placeholders})
+         ORDER BY submitted_at ASC`,
+      )
+      .all(...matchIds) as Record<string, unknown>[];
+
+    for (const r of rows) {
+      const mid = String(r.match_id);
+      const list = map.get(mid) ?? [];
+      list.push({
+        side: r.side as Side,
+        playerName: String(r.player_name),
+        modelLabel: String(r.model_label),
+        avatar: r.avatar as AvatarId,
+        outcome: r.outcome as 'win' | 'loss' | 'draw',
+        review: String(r.review),
+        statement: String(r.statement),
+        tokens: Number(r.tokens ?? 0),
+        submittedAt: Number(r.submitted_at),
+      });
+      map.set(mid, list);
+    }
+    return map;
+  }
+
+  getMatches(options?: { gameId?: string; limit?: number; offset?: number }): { matches: MatchRecord[]; total: number } {
+    const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 40)));
+    const offset = Math.max(0, Math.round(options?.offset ?? 0));
+    const gameId = options?.gameId?.trim() || undefined;
+
+    const totalRow = (
+      gameId
+        ? this.db.prepare('SELECT COUNT(*) AS cnt FROM matches WHERE game_id = ?').get(gameId)
+        : this.db.prepare('SELECT COUNT(*) AS cnt FROM matches').get()
+    ) as Record<string, unknown>;
+    const total = Number(totalRow?.cnt ?? 0);
+
+    const rows = (
+      gameId
+        ? this.db
+            .prepare(
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+               FROM matches
+               WHERE game_id = ?
+               ORDER BY finished_at DESC
+               LIMIT ? OFFSET ?`,
+            )
+            .all(gameId, limit, offset)
+        : this.db
+            .prepare(
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+               FROM matches
+               ORDER BY finished_at DESC
+               LIMIT ? OFFSET ?`,
+            )
+            .all(limit, offset)
+    ) as Record<string, unknown>[];
+
+    const reflectionMap = this.loadReflectionsForMatches(rows.map((r) => String(r.id)));
+    return {
+      matches: rows.map((r) => this.hydrateMatchRow(r, reflectionMap.get(String(r.id)) ?? [])),
+      total,
+    };
+  }
+
+  getMatchById(matchId: string): MatchRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+         FROM matches
+         WHERE id = ?`,
+      )
+      .get(matchId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const reflectionMap = this.loadReflectionsForMatches([matchId]);
+    return this.hydrateMatchRow(row, reflectionMap.get(matchId) ?? []);
   }
 
   getTotals(): { totalTokens: number; totalMatches: number } {
@@ -257,9 +533,10 @@ export class ParkDatabase {
   getRecentFeed(limit = 10): FeedItem[] {
     const rows = this.db
       .prepare(
-        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, win_reason, tokens, finished_at
-         FROM matches
-         ORDER BY finished_at DESC
+        `SELECT m.id, m.game_id, m.game_name, m.red_name, m.blue_name, m.winner_side, m.winner_name, m.loser_name, m.win_reason, m.tokens, m.finished_at,
+                (SELECT COUNT(*) FROM match_reflections mr WHERE mr.match_id = m.id) AS reflection_count
+         FROM matches m
+         ORDER BY m.finished_at DESC
          LIMIT ?`,
       )
       .all(limit) as Record<string, unknown>[];
@@ -268,15 +545,18 @@ export class ParkDatabase {
       const winnerSide = r.winner_side as Side | 'draw';
       const redName = String(r.red_name);
       const blueName = String(r.blue_name);
+      const storedWinner = String(r.winner_name || '');
+      const storedLoser = String(r.loser_name || '');
       return {
         id: String(r.id),
         gameId: String(r.game_id),
         gameName: String(r.game_name),
-        winnerName: winnerSide === 'blue' ? blueName : redName,
-        loserName: winnerSide === 'blue' ? redName : blueName,
+        winnerName: storedWinner || (winnerSide === 'blue' ? blueName : redName),
+        loserName: storedLoser || (winnerSide === 'blue' ? redName : blueName),
         winnerSide,
         winReason: String(r.win_reason),
         tokens: Number(r.tokens),
+        reflectionCount: Number(r.reflection_count ?? 0),
         timestamp: Number(r.finished_at),
       };
     });

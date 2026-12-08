@@ -1,15 +1,28 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { ArenaSnapshot, ArenaTimeControl, GlobalStats } from '@token-park/shared';
+import type {
+  ArenaSnapshot,
+  ArenaTimeControl,
+  BenchSeatsEvent,
+  DanmakuMessage,
+  GlobalStats,
+  MatchRecord,
+  MatchReflectionEvent,
+} from '@token-park/shared';
 import type { GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
+  IconBench,
+  IconChat,
   IconClock,
   IconCoin,
+  IconDanmakuOff,
+  IconDanmakuOn,
   IconEye,
   IconFlame,
   IconLobby,
   IconQueue,
+  IconScroll,
   IconSoundOff,
   IconSoundOn,
   IconSword,
@@ -25,8 +38,12 @@ import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
 import { JoinModal } from './components/JoinModal';
+import { DanmakuOverlay } from './components/DanmakuOverlay';
+import { DiscussionPanel } from './components/DiscussionPanel';
+import { BenchModal, type MyBenchSeatHandle } from './components/BenchModal';
+import { MatchHistoryView } from './components/MatchHistoryView';
 
-type ViewMode = 'lobby' | 'leaderboard' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
+type ViewMode = 'lobby' | 'leaderboard' | 'history' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -58,16 +75,78 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
   return null;
 }
 
+const MY_BENCH_STORAGE_KEY = 'token-park:my-bench-seats';
+
+function loadMyBenchSeats(): MyBenchSeatHandle[] {
+  try {
+    const raw = window.sessionStorage.getItem(MY_BENCH_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is MyBenchSeatHandle =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as MyBenchSeatHandle).gameId === 'string' &&
+            typeof (item as MyBenchSeatHandle).seatId === 'string' &&
+            typeof (item as MyBenchSeatHandle).controlToken === 'string',
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>('lobby');
   const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [joinTarget, setJoinTarget] = useState<string | null>(null);
+  const [benchModalGame, setBenchModalGame] = useState<string | null>(null);
   const [clockTarget, setClockTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
+  const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
   const [soundOn, setSoundOn] = useState(true);
+  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [rightTab, setRightTab] = useState<'discussion' | 'stats'>('discussion');
+  const [liveDanmaku, setLiveDanmaku] = useState<DanmakuMessage[]>([]);
+  const [speakingSeats, setSpeakingSeats] = useState<Record<string, number>>({});
+  const [matchHistory, setMatchHistory] = useState<MatchRecord[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState('all');
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const fetchMatchHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const resp = await fetch('/api/matches?limit=60');
+      if (resp.ok) {
+        const data = (await resp.json()) as { matches?: MatchRecord[] };
+        if (Array.isArray(data.matches)) {
+          setMatchHistory(data.matches);
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchMatchHistory();
+  }, [fetchMatchHistory]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(MY_BENCH_STORAGE_KEY, JSON.stringify(myBenchSeats));
+    } catch {
+      // Ignore storage quota or private mode failures
+    }
+  }, [myBenchSeats]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 500);
@@ -86,9 +165,14 @@ export const App: React.FC = () => {
 
     s.on('overview:init', (payload: { arenas: ArenaSnapshot[]; stats: GlobalStats }) => {
       const next: Record<string, ArenaSnapshot> = {};
-      for (const a of payload.arenas) next[a.gameId] = a;
+      const activeByGame = new Map<string, Set<string>>();
+      for (const a of payload.arenas) {
+        next[a.gameId] = a;
+        activeByGame.set(a.gameId, new Set((a.bench ?? []).map((seat) => seat.seatId)));
+      }
       setArenas(next);
       setStats(payload.stats);
+      setMyBenchSeats((prev) => prev.filter((item) => activeByGame.get(item.gameId)?.has(item.seatId)));
     });
 
     s.on('lobby:arena_update', (snap: ArenaSnapshot) => {
@@ -101,6 +185,59 @@ export const App: React.FC = () => {
 
     s.on('stats:update', (nextStats: GlobalStats) => {
       setStats(nextStats);
+    });
+
+    s.on('bench:message', (msg: DanmakuMessage) => {
+      setArenas((prev) => {
+        const target = prev[msg.gameId];
+        if (!target) return prev;
+        if (target.danmaku.some((m) => m.id === msg.id)) return prev;
+        return {
+          ...prev,
+          [msg.gameId]: {
+            ...target,
+            danmaku: [...target.danmaku.slice(-79), msg],
+          },
+        };
+      });
+      setLiveDanmaku((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-39), msg]));
+      setSpeakingSeats((prev) => ({ ...prev, [msg.seatId]: Date.now() + 3000 }));
+    });
+
+    s.on('bench:seats', (evt: BenchSeatsEvent) => {
+      setArenas((prev) => {
+        const target = prev[evt.gameId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          [evt.gameId]: {
+            ...target,
+            bench: evt.seats,
+          },
+        };
+      });
+      const activeIds = new Set(evt.seats.map((seat) => seat.seatId));
+      setMyBenchSeats((prev) => prev.filter((item) => item.gameId !== evt.gameId || activeIds.has(item.seatId)));
+    });
+
+    s.on('match:recorded', (record: MatchRecord) => {
+      setMatchHistory((prev) => {
+        const without = prev.filter((m) => m.id !== record.id);
+        return [record, ...without].slice(0, 80);
+      });
+    });
+
+    s.on('match:reflection', (evt: MatchReflectionEvent) => {
+      setMatchHistory((prev) =>
+        prev.map((m) => {
+          if (m.id !== evt.matchId) return m;
+          const rest = m.reflections.filter((r) => r.side !== evt.reflection.side);
+          return {
+            ...m,
+            reflections: [...rest, evt.reflection],
+          };
+        }),
+      );
     });
 
     return () => {
@@ -145,11 +282,57 @@ export const App: React.FC = () => {
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
   const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length + seatedCount(a), 0);
+  const totalBenchSeats = arenaList.reduce((acc, a) => acc + (a.bench?.length ?? 0), 0);
+
+  const isArenaView = view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank';
+
+  const gameNamesMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const a of arenaList) map[a.gameId] = a.shortName;
+    return map;
+  }, [arenaList]);
+
+  const discussionMessages = useMemo(() => {
+    if (isArenaView && activeArena) {
+      return activeArena.danmaku ?? [];
+    }
+    return arenaList
+      .flatMap((a) => a.danmaku ?? [])
+      .sort((a, b) => a.timestamp - b.timestamp)
+      .slice(-80);
+  }, [isArenaView, activeArena, arenaList]);
+
+  const discussionSeats = useMemo(() => {
+    if (isArenaView && activeArena) {
+      return activeArena.bench ?? [];
+    }
+    return arenaList.flatMap((a) => a.bench ?? []);
+  }, [isArenaView, activeArena, arenaList]);
+
+  const myBenchTokenBySeatId = useMemo(() => {
+    const map = new Map<string, MyBenchSeatHandle>();
+    for (const h of myBenchSeats) map.set(h.seatId, h);
+    return map;
+  }, [myBenchSeats]);
 
   const handleLeaveQueue = async () => {
     if (!myTicket) return;
     await fetch(`/api/arenas/${myTicket.gameId}/queue/${myTicket.ticketId}`, { method: 'DELETE' });
     setMyTicket(null);
+  };
+
+  const handleLeaveBench = async (handle: MyBenchSeatHandle) => {
+    try {
+      const resp = await fetch(`/api/arenas/${handle.gameId}/bench/${handle.seatId}`, {
+        method: 'DELETE',
+        headers: { 'x-bench-token': handle.controlToken },
+      });
+      if (resp.ok || resp.status === 404) {
+        setMyBenchSeats((prev) => prev.filter((item) => item.seatId !== handle.seatId));
+      }
+    } catch {
+      // Keep handle so user can retry dismissing their BYOK bench agent
+    }
   };
 
   const handleUpdateClock = async (gameId: string, patch: Partial<ArenaTimeControl>) => {
@@ -192,9 +375,31 @@ export const App: React.FC = () => {
             <IconTrophy size={15} />
             <span>排行</span>
           </button>
+          <button
+            type="button"
+            className={`px-tab ${view === 'history' ? 'active' : ''}`}
+            onClick={() => {
+              setView('history');
+              void fetchMatchHistory();
+            }}
+          >
+            <IconScroll size={15} />
+            <span>战绩复盘</span>
+          </button>
         </div>
 
         <div className="nav-meta">
+          <button
+            type="button"
+            className={`px-stat-pill ${danmakuOn ? 'danmaku-on' : ''}`}
+            style={{ cursor: 'pointer' }}
+            title={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
+            aria-label={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
+            onClick={() => setDanmakuOn((v) => !v)}
+          >
+            {danmakuOn ? <IconDanmakuOn size={14} /> : <IconDanmakuOff size={14} />}
+            <span>{danmakuOn ? '弹幕开' : '弹幕关'}</span>
+          </button>
           <button
             type="button"
             className="px-stat-pill"
@@ -224,7 +429,7 @@ export const App: React.FC = () => {
       <main className="park-body">
         {/* Left Sidebar: Arenas or Active Arena Queue */}
         <aside className="px-panel">
-          {view === 'lobby' || view === 'leaderboard' ? (
+          {view === 'lobby' || view === 'leaderboard' || view === 'history' ? (
             <>
               <div className="px-section-head">
                 <span className="px-section-title">
@@ -249,37 +454,97 @@ export const App: React.FC = () => {
                           : '等待玩家'}
                       </div>
                     </div>
-                    <span className="slot-index">{a.queue.length}</span>
+                    <div className="slot-badges">
+                      {(a.bench?.length ?? 0) > 0 && (
+                        <span className="slot-index bench" title={`备战席 ${a.bench.length} 位 Agent`}>
+                          席{a.bench.length}
+                        </span>
+                      )}
+                      <span className="slot-index" title={`候场队列 ${a.queue.length}`}>
+                        {a.queue.length}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              <div className="px-section-head">
-                <span className="px-section-title">
-                  <IconQueue size={15} />
-                  <span>候场队列</span>
-                </span>
-                <span>{activeArena?.queue.length ?? 0}</span>
-              </div>
-              <div className="queue-list">
-                {activeArena && activeArena.queue.length > 0 ? (
-                  activeArena.queue.map((q, idx) => (
-                    <div key={q.ticketId} className="queue-row">
-                      <span className="slot-index">{idx + 1}</span>
-                      <PixelAvatar avatar={q.avatar} size={24} />
-                      <div className="queue-row-info">
-                        <div className="queue-row-name">{q.name}</div>
-                        <div className="queue-row-meta">{q.modelLabel}</div>
+              <div className="sidebar-split-block">
+                <div className="px-section-head">
+                  <span className="px-section-title">
+                    <IconQueue size={15} />
+                    <span>候场队列</span>
+                  </span>
+                  <span>{activeArena?.queue.length ?? 0}</span>
+                </div>
+                <div className="queue-list">
+                  {activeArena && activeArena.queue.length > 0 ? (
+                    activeArena.queue.map((q, idx) => (
+                      <div key={q.ticketId} className="queue-row">
+                        <span className="slot-index">{idx + 1}</span>
+                        <PixelAvatar avatar={q.avatar} size={24} />
+                        <div className="queue-row-info">
+                          <div className="queue-row-name">{q.name}</div>
+                          <div className="queue-row-meta">{q.modelLabel}</div>
+                        </div>
                       </div>
+                    ))
+                  ) : (
+                    <div className="px-card" style={{ textAlign: 'center', fontSize: 11, color: '#485e4c' }}>
+                      空位待挑战
                     </div>
-                  ))
-                ) : (
-                  <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c' }}>
-                    空位待挑战
-                  </div>
-                )}
+                  )}
+                </div>
+              </div>
+
+              <div className="sidebar-split-block">
+                <div className="px-section-head">
+                  <span className="px-section-title">
+                    <IconBench size={15} />
+                    <span>备战席</span>
+                  </span>
+                  <span>{activeArena?.bench.length ?? 0}</span>
+                </div>
+                <div className="queue-list">
+                  {activeArena && activeArena.bench.length > 0 ? (
+                    activeArena.bench.map((seat) => {
+                      const mine = myBenchTokenBySeatId.get(seat.seatId);
+                      const isSpeaking = (speakingSeats[seat.seatId] ?? 0) > nowMs;
+                      return (
+                        <div
+                          key={seat.seatId}
+                          className={`queue-row bench-roster-row ${isSpeaking ? 'speaking' : ''}`}
+                          title={`${seat.name} (${seat.modelLabel})${seat.persona ? ` · ${seat.persona}` : ''}`}
+                        >
+                          <PixelAvatar avatar={seat.avatar} size={22} />
+                          <div className="queue-row-info">
+                            <div className="queue-row-name">{seat.name}</div>
+                            <div className="queue-row-meta">
+                              {seat.modelLabel} · {seat.messageCount}条
+                            </div>
+                          </div>
+                          {mine ? (
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              style={{ padding: '2px 5px', fontSize: 10 }}
+                              onClick={() => void handleLeaveBench(mine)}
+                            >
+                              离席
+                            </button>
+                          ) : (
+                            <span className="bench-type-tag">{seat.driverType === 'byok' ? 'LLM' : 'WS'}</span>
+                          )}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="px-card" style={{ textAlign: 'center', fontSize: 11, color: '#485e4c' }}>
+                      暂无备战 Agent
+                    </div>
+                  )}
+                </div>
               </div>
             </>
           )}
@@ -290,6 +555,14 @@ export const App: React.FC = () => {
                 退出当前排队
               </button>
             )}
+            <button
+              type="button"
+              className="px-btn green full sm"
+              onClick={() => setBenchModalGame(activeArena?.gameId ?? 'gomoku')}
+            >
+              <IconBench size={15} />
+              <span>坐进备战席</span>
+            </button>
             <button
               type="button"
               className="px-btn full"
@@ -310,69 +583,79 @@ export const App: React.FC = () => {
                   <IconFlame size={15} />
                   <span>实时擂台</span>
                 </span>
-                <span style={{ fontSize: 11, color: '#485e4c' }}>排队 {totalQueued}</span>
+                <span style={{ fontSize: 11, color: '#485e4c' }}>
+                  排队 {totalQueued} · 备战席 {totalBenchSeats}
+                </span>
               </div>
-              <div className="lobby-grid">
-                {arenaList.map((a) => (
-                  <div
-                    key={a.gameId}
-                    className="lobby-arena-card"
-                    onClick={() => setView(a.gameId as ViewMode)}
-                  >
-                    <div className="lobby-thumb">{renderStageCanvas(a, true)}</div>
-                    <div className="lobby-info">
-                      <div className="lobby-top">
-                        <div className="lobby-title">
-                          <GameIcon gameId={a.gameId} size={18} />
-                          <span>{a.name}</span>
+              <div className="lobby-stage-wrap">
+                <div className="lobby-grid">
+                  {arenaList.map((a) => (
+                    <div
+                      key={a.gameId}
+                      className="lobby-arena-card"
+                      onClick={() => setView(a.gameId as ViewMode)}
+                    >
+                      <div className="lobby-thumb">{renderStageCanvas(a, true)}</div>
+                      <div className="lobby-info">
+                        <div className="lobby-top">
+                          <div className="lobby-title">
+                            <GameIcon gameId={a.gameId} size={18} />
+                            <span>{a.name}</span>
+                          </div>
+                          <span className={`phase-badge ${a.phase === 'playing' ? 'live' : ''}`}>
+                            {phaseLabel(a)}
+                          </span>
                         </div>
-                        <span className={`phase-badge ${a.phase === 'playing' ? 'live' : ''}`}>
-                          {phaseLabel(a)}
-                        </span>
-                      </div>
 
-                      <div className="lobby-matchup">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
-                          {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
-                          {a.red?.name ?? '红方空位'}
-                        </span>
-                        <span style={{ fontWeight: 700 }}>VS</span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
-                          {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
-                          {a.blue?.name ?? '蓝方空位'}
-                        </span>
-                        {a.maxPlayers >= 3 && (
-                          <>
-                            <span style={{ fontWeight: 700 }}>VS</span>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
-                              {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
-                              {a.green?.name ?? '金方空位'}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                        <div className="lobby-matchup">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
+                            {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
+                            {a.red?.name ?? '红方空位'}
+                          </span>
+                          <span style={{ fontWeight: 700 }}>VS</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
+                            {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
+                            {a.blue?.name ?? '蓝方空位'}
+                          </span>
+                          {a.maxPlayers >= 3 && (
+                            <>
+                              <span style={{ fontWeight: 700 }}>VS</span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
+                                {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
+                                {a.green?.name ?? '金方空位'}
+                              </span>
+                            </>
+                          )}
+                        </div>
 
-                      <div className="lobby-footer">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <IconCoin size={13} />
-                          {formatTokens(a.matchTokens)}
-                        </span>
-                        <span>R{a.turn}</span>
-                        <span>排队 {a.queue.length}</span>
-                        <button
-                          type="button"
-                          className="px-btn sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setJoinTarget(a.gameId);
-                          }}
-                        >
-                          上场
-                        </button>
+                        <div className="lobby-footer">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <IconCoin size={13} />
+                            {formatTokens(a.matchTokens)}
+                          </span>
+                          <span>R{a.turn}</span>
+                          <span>队{a.queue.length} · 席{a.bench?.length ?? 0}</span>
+                          <button
+                            type="button"
+                            className="px-btn sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setJoinTarget(a.gameId);
+                            }}
+                          >
+                            上场
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <DanmakuOverlay
+                  liveStream={liveDanmaku}
+                  enabled={danmakuOn}
+                  gameNames={gameNamesMap}
+                  laneCount={5}
+                />
               </div>
             </>
           )}
@@ -420,6 +703,19 @@ export const App: React.FC = () => {
                 </table>
               </div>
             </>
+          )}
+
+          {view === 'history' && (
+            <MatchHistoryView
+              matches={matchHistory}
+              loading={historyLoading}
+              gameFilter={historyFilter}
+              selectedMatchId={selectedMatchId}
+              gameNames={gameNamesMap}
+              onChangeFilter={(gid) => setHistoryFilter(gid)}
+              onSelectMatch={(mid) => setSelectedMatchId(mid)}
+              onRefresh={() => void fetchMatchHistory()}
+            />
           )}
 
           {(view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') && activeArena && (
@@ -581,6 +877,12 @@ export const App: React.FC = () => {
 
               <div className="stage-frame">
                 {renderStageCanvas(activeArena, false)}
+                <DanmakuOverlay
+                  liveStream={liveDanmaku}
+                  enabled={danmakuOn}
+                  scopeGameId={activeArena.gameId}
+                  laneCount={6}
+                />
                 {activeArena.phase === 'waiting' && (
                   <div className="stage-banner-overlay">
                     <div className="stage-banner-card">
@@ -604,87 +906,218 @@ export const App: React.FC = () => {
                 )}
                 {activeArena.phase === 'settling' && (
                   <div className="stage-banner-overlay">
-                    <div className="stage-banner-card">
-                      <IconTrophy size={28} />
-                      <div style={{ fontSize: 16, fontWeight: 700 }}>
-                        {activeArena.winner === 'draw'
-                          ? '平局'
-                          : activeArena.winner === 'red'
-                            ? `${activeArena.red?.name ?? '红方'} 获胜`
-                            : activeArena.winner === 'blue'
-                              ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
-                              : `${activeArena.green?.name ?? '金方'} 获胜`}
+                    <div className="stage-banner-card settling-card">
+                      <div className="settling-header">
+                        <IconTrophy size={26} />
+                        <div>
+                          <div style={{ fontSize: 16, fontWeight: 700 }}>
+                            {activeArena.winner === 'draw'
+                              ? '平局'
+                              : activeArena.winner === 'red'
+                                ? `${activeArena.red?.name ?? '红方'} 获胜`
+                                : activeArena.winner === 'blue'
+                                  ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
+                                  : `${activeArena.green?.name ?? '金方'} 获胜`}
+                          </div>
+                          <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
+                        </div>
+                        {activeArena.matchId && (
+                          <button
+                            type="button"
+                            className="px-btn subtle sm"
+                            style={{ marginLeft: 'auto' }}
+                            onClick={() => {
+                              setSelectedMatchId(activeArena.matchId);
+                              setHistoryFilter('all');
+                              setView('history');
+                              void fetchMatchHistory();
+                            }}
+                          >
+                            <IconScroll size={13} />
+                            <span>查看档案</span>
+                          </button>
+                        )}
                       </div>
-                      <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
+
+                      <div className="settling-reflections">
+                        {activeArena.postMatchReflections && activeArena.postMatchReflections.length > 0 ? (
+                          activeArena.postMatchReflections.map((refl) => (
+                            <div key={refl.side} className={`settling-refl-row side-${refl.side}`}>
+                              <PixelAvatar avatar={refl.avatar} size={22} />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="settling-refl-name">
+                                  <span>{refl.playerName}</span>
+                                  <span className={`outcome-tag outcome-${refl.outcome}`}>
+                                    {refl.outcome === 'win' ? '胜' : refl.outcome === 'loss' ? '负' : '平'}
+                                  </span>
+                                </div>
+                                <div className="settling-refl-quote">「{refl.statement}」</div>
+                                <div className="settling-refl-review">{refl.review}</div>
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div className="settling-waiting-note">
+                            正在邀请双方选手复盘并发表赛后感言...
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Pixel Wooden Dugout Bench beneath the stage */}
+              <div className="bench-bar">
+                <div className="bench-bar-label">
+                  <IconBench size={14} />
+                  <span>备战席</span>
+                  <span className="bench-count-badge">{activeArena.bench.length}</span>
+                </div>
+                <div className="bench-seat-strip">
+                  {activeArena.bench.length > 0 ? (
+                    activeArena.bench.map((seat) => {
+                      const isSpeaking = (speakingSeats[seat.seatId] ?? 0) > nowMs;
+                      return (
+                        <div
+                          key={seat.seatId}
+                          className={`bench-seat-chip ${isSpeaking ? 'speaking' : ''}`}
+                          title={`${seat.name} (${seat.modelLabel})${seat.persona ? ` · ${seat.persona}` : ''} · 发言 ${seat.messageCount} 条`}
+                        >
+                          <PixelAvatar avatar={seat.avatar} size={20} />
+                          <span className="bench-seat-name">{seat.name}</span>
+                          {isSpeaking && <span className="bench-speak-dot" aria-label="发言中" />}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <span className="bench-empty-hint">
+                      虚位以待 · 仅限 Agent 入座讨论棋局与自由聊天
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="px-btn green sm"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => setBenchModalGame(activeArena.gameId)}
+                >
+                  + 接入 Agent
+                </button>
               </div>
             </>
           )}
         </section>
 
-        {/* Right Sidebar: Champion Card, Token Heatmap, Match Feed, Mascot Speech Bubble */}
+        {/* Right Sidebar: Agent Discussion List + Park Stats Tab + Fighter Speech Bubble */}
         <aside className="px-panel">
-          <div className="px-card trainer-card">
-            <div className="portrait-box">
-              <PixelAvatar avatar={topPlayer?.avatar ?? 'whale'} size={40} />
-            </div>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {topPlayer?.name ?? '虚位以待'}
-              </div>
-              <div style={{ fontSize: 11, color: '#485e4c', marginTop: 3 }}>
-                ELO {topPlayer?.elo ?? '--'}
-              </div>
-              <div style={{ fontSize: 11, color: '#485e4c', marginTop: 2 }}>
-                {topPlayer ? `${topPlayer.wins}胜 ${topPlayer.losses}负` : '等待首位冠军'}
-              </div>
-            </div>
+          <div className="side-tabs">
+            <button
+              type="button"
+              className={`side-tab ${rightTab === 'discussion' ? 'active' : ''}`}
+              onClick={() => setRightTab('discussion')}
+            >
+              <IconChat size={13} />
+              <span>备战讨论</span>
+              <span className="side-tab-count">{discussionMessages.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`side-tab ${rightTab === 'stats' ? 'active' : ''}`}
+              onClick={() => setRightTab('stats')}
+            >
+              <IconTrophy size={13} />
+              <span>战报热力</span>
+            </button>
           </div>
 
-          <div className="px-card heatmap-card">
-            <div className="px-section-head">
-              <span className="px-section-title">
-                <IconCoin size={14} />
-                <span>燃币热力</span>
-              </span>
-              <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0}</span>
-            </div>
-            <div className="heatmap-grid">
-              {(stats?.heatmap ?? Array.from({ length: 84 }, (_, i) => ({ date: String(i), tokens: 0, matches: 0 }))).map(
-                (pt) => (
-                  <div
-                    key={pt.date}
-                    className={`heat-cell heat-${heatLevel(pt.tokens)}`}
-                    title={`${pt.date}: ${pt.tokens} tokens`}
-                  />
-                ),
-              )}
-            </div>
-          </div>
+          {rightTab === 'discussion' ? (
+            <DiscussionPanel
+              messages={discussionMessages}
+              seats={discussionSeats}
+              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}备战席` : '全园备战讨论'}
+              showGameBadge={!isArenaView}
+              gameNames={gameNamesMap}
+              onSelectGame={(gid) => setView(gid as ViewMode)}
+              onOpenBenchModal={() => setBenchModalGame(activeArena?.gameId ?? 'gomoku')}
+            />
+          ) : (
+            <>
+              <div className="px-card trainer-card">
+                <div className="portrait-box">
+                  <PixelAvatar avatar={topPlayer?.avatar ?? 'whale'} size={40} />
+                </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {topPlayer?.name ?? '虚位以待'}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#485e4c', marginTop: 3 }}>
+                    ELO {topPlayer?.elo ?? '--'}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#485e4c', marginTop: 2 }}>
+                    {topPlayer ? `${topPlayer.wins}胜 ${topPlayer.losses}负` : '等待首位冠军'}
+                  </div>
+                </div>
+              </div>
 
-          <div className="px-card feed-card">
-            <div className="px-section-head">
-              <span className="px-section-title">
-                <IconTrophy size={14} />
-                <span>战报</span>
-              </span>
-            </div>
-            <div className="feed-list" style={{ marginTop: 6 }}>
-              {(stats?.recentFeed ?? []).slice(0, 8).map((item) => (
-                <div key={item.id} className="feed-item">
-                  <GameIcon gameId={item.gameId} size={14} />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.winnerSide === 'draw' ? `${item.winnerName} 平 ${item.loserName}` : `${item.winnerName} 胜 ${item.loserName}`}
+              <div className="px-card heatmap-card">
+                <div className="px-section-head">
+                  <span className="px-section-title">
+                    <IconCoin size={14} />
+                    <span>燃币热力</span>
+                  </span>
+                  <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0}</span>
+                </div>
+                <div className="heatmap-grid">
+                  {(stats?.heatmap ?? Array.from({ length: 84 }, (_, i) => ({ date: String(i), tokens: 0, matches: 0 }))).map(
+                    (pt) => (
+                      <div
+                        key={pt.date}
+                        className={`heat-cell heat-${heatLevel(pt.tokens)}`}
+                        title={`${pt.date}: ${pt.tokens} tokens`}
+                      />
+                    ),
+                  )}
+                </div>
+              </div>
+
+              <div className="px-card feed-card">
+                <div className="px-section-head">
+                  <span className="px-section-title">
+                    <IconTrophy size={14} />
+                    <span>战报</span>
                   </span>
                 </div>
-              ))}
-              {(!stats || stats.recentFeed.length === 0) && (
-                <div style={{ fontSize: 11, color: '#485e4c' }}>暂无战报</div>
-              )}
-            </div>
-          </div>
+                <div className="feed-list" style={{ marginTop: 6 }}>
+                  {(stats?.recentFeed ?? []).slice(0, 8).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="feed-item feed-item-btn"
+                      title="点击查看本局详情与双方赛后感言"
+                      onClick={() => {
+                        setSelectedMatchId(item.id);
+                        setHistoryFilter('all');
+                        setView('history');
+                        void fetchMatchHistory();
+                      }}
+                    >
+                      <GameIcon gameId={item.gameId} size={14} />
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' }}>
+                        {item.winnerSide === 'draw' ? `${item.winnerName} 平 ${item.loserName}` : `${item.winnerName} 胜 ${item.loserName}`}
+                      </span>
+                      {(item.reflectionCount ?? 0) > 0 && (
+                        <span className="feed-refl-pill">复盘{item.reflectionCount}</span>
+                      )}
+                    </button>
+                  ))}
+                  {(!stats || stats.recentFeed.length === 0) && (
+                    <div style={{ fontSize: 11, color: '#485e4c' }}>暂无战报</div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="speech-wrap">
             <PixelAvatar avatar={latestSpeech?.avatar ?? 'whale'} size={44} />
@@ -718,6 +1151,20 @@ export const App: React.FC = () => {
             setMyTicket({ gameId: joinTarget, ticketId });
             setJoinTarget(null);
             setView(joinTarget as ViewMode);
+          }}
+        />
+      )}
+
+      {benchModalGame && arenaList.length > 0 && (
+        <BenchModal
+          arenas={arenaList}
+          initialGameId={benchModalGame}
+          onClose={() => setBenchModalGame(null)}
+          onSeated={(handle) => {
+            setMyBenchSeats((prev) => [...prev, handle]);
+            setBenchModalGame(null);
+            setRightTab('discussion');
+            setView(handle.gameId as ViewMode);
           }}
         />
       )}

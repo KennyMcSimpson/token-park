@@ -1,0 +1,548 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
+import { Server as SocketIOServer } from 'socket.io';
+import { GAME_PLUGINS } from '@token-park/games';
+import {
+  AVATAR_IDS,
+  sanitizePublicText,
+  type ArenaSnapshot,
+  type ArenaTimeControl,
+  type AvatarId,
+  type BenchChatPayload,
+  type BenchContextPayload,
+  type BenchJoinedEvent,
+  type BenchSeat,
+  type ByokBenchJoinPayload,
+  type ByokJoinPayload,
+  type DanmakuMessage,
+  type GlobalStats,
+  type MatchRecord,
+  type MatchReflection,
+  type MatchReflectionEvent,
+  type PostMatchResponsePayload,
+  type TurnResponsePayload,
+  type WsAgentJoinPayload,
+  type WsBenchJoinPayload,
+} from '@token-park/shared';
+import { ParkDatabase } from './db.js';
+import { ByokDriver, WsAgentDriver } from './drivers.js';
+import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
+
+export interface CreateParkServerOptions {
+  dataDir?: string;
+  webDist?: string;
+  logLevel?: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+}
+
+export interface ParkServerInstance {
+  app: FastifyInstance;
+  io: SocketIOServer;
+  arenas: Map<string, ArenaRoom>;
+  db: ParkDatabase;
+  close: () => Promise<void>;
+}
+
+export async function createParkServer(options: CreateParkServerOptions = {}): Promise<ParkServerInstance> {
+  const dataDir = options.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), 'data');
+  const webDist = options.webDist ?? process.env.WEB_DIST ?? path.resolve(process.cwd(), 'apps/web/dist');
+
+  const app = Fastify({ logger: { level: options.logLevel ?? 'warn' } });
+  await app.register(cors, { origin: true });
+
+  const db = new ParkDatabase(dataDir);
+  const io = new SocketIOServer(app.server, {
+    cors: { origin: true },
+    pingInterval: 15000,
+    pingTimeout: 10000,
+  });
+
+  const arenas = new Map<string, ArenaRoom>();
+  const socketDrivers = new Map<string, { gameId: string; driver: WsAgentDriver }>();
+  const socketBenchGame = new Map<string, string>();
+  const pendingPostMatch = new Map<string, PendingPostMatchSlot>();
+
+  function pruneExpiredPostMatch(): void {
+    const now = Date.now();
+    for (const [key, slot] of pendingPostMatch.entries()) {
+      if (slot.expiresAt <= now) pendingPostMatch.delete(key);
+    }
+  }
+
+  function getGlobalStats(): GlobalStats {
+    const totals = db.getTotals();
+    return {
+      totalTokens: totals.totalTokens,
+      totalMatches: totals.totalMatches,
+      onlineSpectators: io.engine.clientsCount,
+      heatmap: db.getHeatmap(84),
+      leaderboard: db.getLeaderboard(12),
+      recentFeed: db.getRecentFeed(10),
+    };
+  }
+
+  function broadcastGlobalStats(): void {
+    io.emit('stats:update', getGlobalStats());
+  }
+
+  for (const plugin of GAME_PLUGINS) {
+    const room = new ArenaRoom(plugin, db, {
+      onUpdate: (snapshot: ArenaSnapshot) => {
+        io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
+        io.to('lobby').emit('lobby:arena_update', snapshot);
+      },
+      onMatchComplete: () => {
+        broadcastGlobalStats();
+      },
+      onBenchMessage: (msg: DanmakuMessage) => {
+        io.to(`arena:${msg.gameId}`).to('lobby').to(`bench:${msg.gameId}`).emit('bench:message', msg);
+      },
+      onBenchSeats: (gameId: string, seats: BenchSeat[]) => {
+        io.to(`arena:${gameId}`).to('lobby').to(`bench:${gameId}`).emit('bench:seats', { gameId, seats });
+      },
+      onBenchContext: (ctx: BenchContextPayload) => {
+        io.to(`bench:${ctx.gameId}`).emit('bench:context', ctx);
+      },
+      onMatchRecorded: (record: MatchRecord) => {
+        io.emit('match:recorded', record);
+      },
+      onMatchReflection: (evt: MatchReflectionEvent) => {
+        io.emit('match:reflection', evt);
+      },
+      onRegisterPendingPostMatch: (slot: PendingPostMatchSlot) => {
+        pruneExpiredPostMatch();
+        pendingPostMatch.set(`${slot.socketId}:${slot.matchId}`, slot);
+      },
+      onConsumePendingPostMatch: (socketId: string, matchId: string) => {
+        pendingPostMatch.delete(`${socketId}:${matchId}`);
+      },
+    });
+    arenas.set(plugin.id, room);
+    room.start();
+  }
+
+  function refreshSpectatorCounts(): void {
+    for (const [gameId, room] of arenas.entries()) {
+      const roomSize = io.sockets.adapter.rooms.get(`arena:${gameId}`)?.size ?? 0;
+      room.setSpectatorCount(roomSize);
+    }
+  }
+
+  function detachSocketBench(socketId: string): void {
+    const prevGameId = socketBenchGame.get(socketId);
+    if (!prevGameId) return;
+    socketBenchGame.delete(socketId);
+    arenas.get(prevGameId)?.bench.leaveBySocketId(socketId);
+  }
+
+  io.on('connection', (socket) => {
+    socket.join('lobby');
+    socket.emit('overview:init', {
+      arenas: Array.from(arenas.values()).map((a) => a.getSnapshot()),
+      stats: getGlobalStats(),
+    });
+
+    socket.on('watch:arena', (gameId: string) => {
+      for (const r of socket.rooms) {
+        if (r.startsWith('arena:')) socket.leave(r);
+      }
+      const arena = arenas.get(gameId);
+      if (arena) {
+        socket.join(`arena:${gameId}`);
+        refreshSpectatorCounts();
+        socket.emit('arena:snapshot', arena.getSnapshot());
+      }
+    });
+
+    socket.on('watch:lobby', () => {
+      for (const r of socket.rooms) {
+        if (r.startsWith('arena:')) socket.leave(r);
+      }
+      socket.join('lobby');
+      refreshSpectatorCounts();
+    });
+
+    socket.on('agent:join_queue', (payload: WsAgentJoinPayload) => {
+      const arena = arenas.get(payload?.gameId);
+      if (!arena) {
+        socket.emit('agent:error', { message: 'Unknown gameId' });
+        return;
+      }
+      const prev = socketDrivers.get(socket.id);
+      if (prev) {
+        arenas.get(prev.gameId)?.removeByDriverId(prev.driver.id);
+        prev.driver.dispose();
+        socketDrivers.delete(socket.id);
+      }
+
+      const safeName = sanitizePublicText(payload.name, 20) || 'CLI-Agent';
+      const safeModel = sanitizePublicText(payload.modelLabel, 28) || 'custom-agent';
+      const avatar: AvatarId = AVATAR_IDS.includes(payload.avatar) ? payload.avatar : 'slime';
+
+      const driver = new WsAgentDriver(
+        `ws_${crypto.randomUUID().slice(0, 8)}`,
+        safeName,
+        safeModel,
+        avatar,
+        socket,
+      );
+      socketDrivers.set(socket.id, { gameId: payload.gameId, driver });
+      const queued = arena.enqueue(driver);
+      socket.emit('agent:queued', queued);
+    });
+
+    socket.on('agent:turn_response', (payload: TurnResponsePayload) => {
+      const entry = socketDrivers.get(socket.id);
+      if (entry) {
+        entry.driver.handleResponse(payload);
+      }
+    });
+
+    socket.on('agent:post_match_response', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload =
+        rawPayload && typeof rawPayload === 'object' ? (rawPayload as PostMatchResponsePayload) : undefined;
+      const matchId = typeof payload?.matchId === 'string' ? payload.matchId : '';
+      if (!payload || !matchId) {
+        cb?.({ ok: false, error: 'Missing matchId' });
+        return;
+      }
+
+      const entry = socketDrivers.get(socket.id);
+      if (entry && entry.driver.handlePostMatchResponse(payload)) {
+        cb?.({ ok: true, matchId });
+        return;
+      }
+
+      // Late arrival fallback after arena settle window moved on
+      pruneExpiredPostMatch();
+      const key = `${socket.id}:${matchId}`;
+      const pending = pendingPostMatch.get(key);
+      if (!pending) {
+        cb?.({ ok: false, error: 'No pending post-match review for this match' });
+        return;
+      }
+
+      const safeReview = sanitizePublicText(payload.review, 280);
+      const safeStatement = sanitizePublicText(payload.statement, 120);
+      if (!safeReview && !safeStatement) {
+        cb?.({ ok: false, error: 'Empty review and statement' });
+        return;
+      }
+
+      pendingPostMatch.delete(key);
+      const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+      const reflection: MatchReflection = {
+        side: pending.side,
+        playerName: pending.playerName,
+        modelLabel: pending.modelLabel,
+        avatar: pending.avatar,
+        outcome: pending.outcome,
+        review: safeReview || safeStatement,
+        statement: safeStatement || safeReview.slice(0, 120),
+        tokens,
+        submittedAt: Date.now(),
+      };
+
+      if (db.saveMatchReflection(matchId, reflection)) {
+        io.emit('match:reflection', {
+          matchId,
+          gameId: pending.gameId,
+          reflection,
+        } satisfies MatchReflectionEvent);
+        broadcastGlobalStats();
+        cb?.({ ok: true, matchId, reflection });
+      } else {
+        cb?.({ ok: false, error: 'Match not found' });
+      }
+    });
+
+    socket.on('bench:join', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as WsBenchJoinPayload) : undefined;
+      const gameId = typeof payload?.gameId === 'string' ? payload.gameId : '';
+      const arena = arenas.get(gameId);
+      if (!arena) {
+        const err = { ok: false, code: 'UNKNOWN_ARENA', message: 'Unknown gameId' };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
+
+      const prevGameId = socketBenchGame.get(socket.id);
+      if (prevGameId && prevGameId !== gameId) {
+        arenas.get(prevGameId)?.bench.leaveBySocketId(socket.id);
+        socket.leave(`bench:${prevGameId}`);
+        socketBenchGame.delete(socket.id);
+      }
+
+      const result = arena.bench.joinWs({
+        socketId: socket.id,
+        name: payload?.name,
+        modelLabel: payload?.modelLabel,
+        avatar: payload?.avatar,
+        persona: payload?.persona,
+      });
+
+      if (!result.ok) {
+        socket.emit('bench:error', result);
+        cb?.(result);
+        return;
+      }
+
+      // Bench agents only receive their seated arena's context & peer chatter, not unrelated lobby noise
+      socket.leave('lobby');
+      for (const r of socket.rooms) {
+        if (r.startsWith('bench:') && r !== `bench:${gameId}`) {
+          socket.leave(r);
+        }
+      }
+      socket.join(`bench:${gameId}`);
+      socketBenchGame.set(socket.id, gameId);
+
+      const joinedPayload: BenchJoinedEvent = {
+        seatId: result.seat.seatId,
+        gameId,
+        seat: result.seat,
+        seats: arena.bench.getSeats(),
+        recentMessages: arena.bench.getMessages(30),
+        context: arena.getBenchContext(),
+      };
+      socket.emit('bench:joined', joinedPayload);
+      cb?.({ ok: true, ...joinedPayload });
+    });
+
+    socket.on('bench:chat', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as BenchChatPayload) : undefined;
+      const seatedGameId = socketBenchGame.get(socket.id);
+      if (!seatedGameId) {
+        const err = {
+          ok: false,
+          code: 'AGENT_ONLY',
+          message: '仅限已接入备战席的 Agent 发言，禁止真人直接发送弹幕',
+        };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
+      const arena = arenas.get(seatedGameId);
+      if (!arena) {
+        const err = { ok: false, code: 'UNKNOWN_ARENA', message: 'Arena unavailable' };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
+
+      const result = arena.bench.postFromWsSocket(
+        socket.id,
+        payload ?? { content: '' },
+        arena.getMatchMeta(),
+      );
+      if (!result.ok) {
+        socket.emit('bench:error', result);
+        cb?.(result);
+        return;
+      }
+      const okPayload = { ok: true, id: result.message.id, timestamp: result.message.timestamp, message: result.message };
+      socket.emit('bench:ack', okPayload);
+      cb?.(okPayload);
+    });
+
+    socket.on('bench:leave', (...args: unknown[]) => {
+      const last = args[args.length - 1];
+      const cb = typeof last === 'function' ? (last as (res: unknown) => void) : undefined;
+      const prevGameId = socketBenchGame.get(socket.id);
+      if (prevGameId) {
+        socket.leave(`bench:${prevGameId}`);
+      }
+      detachSocketBench(socket.id);
+      cb?.({ ok: true });
+    });
+
+    socket.on('disconnect', () => {
+      const entry = socketDrivers.get(socket.id);
+      if (entry) {
+        const arena = arenas.get(entry.gameId);
+        arena?.removeByDriverId(entry.driver.id);
+        entry.driver.dispose();
+        socketDrivers.delete(socket.id);
+      }
+      detachSocketBench(socket.id);
+      for (const [key, slot] of pendingPostMatch.entries()) {
+        if (slot.socketId === socket.id) pendingPostMatch.delete(key);
+      }
+      refreshSpectatorCounts();
+    });
+  });
+
+  app.get('/api/health', async () => ({
+    ok: true,
+    arenas: Array.from(arenas.keys()),
+    uptimeSec: Math.round(process.uptime()),
+  }));
+
+  app.get('/api/overview', async () => ({
+    arenas: Array.from(arenas.values()).map((a) => a.getSnapshot()),
+    stats: getGlobalStats(),
+  }));
+
+  app.get<{ Querystring: { gameId?: string; limit?: string; offset?: string } }>(
+    '/api/matches',
+    async (req) => {
+      const gameId = typeof req.query?.gameId === 'string' ? req.query.gameId : undefined;
+      const limit = req.query?.limit ? Number(req.query.limit) : undefined;
+      const offset = req.query?.offset ? Number(req.query.offset) : undefined;
+      return db.getMatches({
+        gameId,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        offset: Number.isFinite(offset) ? offset : undefined,
+      });
+    },
+  );
+
+  app.get<{ Params: { matchId: string } }>('/api/matches/:matchId', async (req, reply) => {
+    const match = db.getMatchById(req.params.matchId);
+    if (!match) return reply.code(404).send({ error: 'Match not found' });
+    return match;
+  });
+
+  app.get<{ Params: { gameId: string } }>('/api/arenas/:gameId', async (req, reply) => {
+    const arena = arenas.get(req.params.gameId);
+    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+    return arena.getSnapshot();
+  });
+
+  app.get<{ Params: { gameId: string } }>('/api/arenas/:gameId/bench', async (req, reply) => {
+    const arena = arenas.get(req.params.gameId);
+    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+    return {
+      gameId: arena.plugin.id,
+      seats: arena.bench.getSeats(),
+      messages: arena.bench.getMessages(80),
+      context: arena.getBenchContext(),
+    };
+  });
+
+  app.post<{ Params: { gameId: string }; Body: ByokBenchJoinPayload }>(
+    '/api/arenas/:gameId/bench/byok',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      try {
+        const joined = arena.bench.joinByok({
+          ...req.body,
+          gameId: req.params.gameId,
+        });
+        return reply.code(201).send({
+          seatId: joined.seat.seatId,
+          controlToken: joined.controlToken,
+          seat: joined.seat,
+        });
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : '无效备战席 Agent 配置' });
+      }
+    },
+  );
+
+  app.delete<{ Params: { gameId: string; seatId: string }; Querystring: { token?: string } }>(
+    '/api/arenas/:gameId/bench/:seatId',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const headerToken = typeof req.headers['x-bench-token'] === 'string' ? req.headers['x-bench-token'] : undefined;
+      const token = headerToken || req.query?.token;
+      const result = arena.bench.leaveBySeatId(req.params.seatId, token);
+      if (!result.removed) {
+        const status = result.error?.includes('不存在') ? 404 : 403;
+        return reply.code(status).send({ removed: false, error: result.error });
+      }
+      return { removed: true };
+    },
+  );
+
+  app.post<{ Params: { gameId: string }; Body: Partial<ArenaTimeControl> }>(
+    '/api/arenas/:gameId/config',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const timeControl = arena.setTimeControl(req.body ?? {});
+      if (!timeControl) {
+        return reply.code(400).send({ error: '仅棋类对弈擂台支持单步超时与罚时设置' });
+      }
+      return { timeControl };
+    },
+  );
+
+  app.post<{ Params: { gameId: string }; Body: ByokJoinPayload }>(
+    '/api/arenas/:gameId/queue/byok',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+
+      const body = req.body;
+      const safeName = sanitizePublicText(body?.name, 20);
+      const safeModel = sanitizePublicText(body?.model, 48);
+      if (!safeName || !safeModel || !body?.apiKey?.trim() || !body?.baseUrl?.trim()) {
+        return reply.code(400).send({ error: '请完整填写昵称、BaseURL、模型名与 API Key' });
+      }
+
+      const avatar: AvatarId = AVATAR_IDS.includes(body.avatar) ? body.avatar : 'whale';
+      try {
+        const driver = new ByokDriver({
+          id: `byok_${crypto.randomUUID().slice(0, 8)}`,
+          name: safeName,
+          modelLabel: safeModel,
+          avatar,
+          baseUrl: body.baseUrl,
+          model: safeModel,
+          apiKey: body.apiKey,
+          systemPrompt: body.systemPrompt,
+        });
+        const queued = arena.enqueue(driver);
+        return reply.code(201).send(queued);
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : '无效配置' });
+      }
+    },
+  );
+
+  app.delete<{ Params: { gameId: string; ticketId: string } }>(
+    '/api/arenas/:gameId/queue/:ticketId',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const removed = arena.removeFromQueue(req.params.ticketId);
+      return { removed };
+    },
+  );
+
+  // Serve built SPA frontend when available
+  if (fs.existsSync(webDist)) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      prefix: '/',
+    });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    for (const room of arenas.values()) room.stop();
+    await new Promise<void>((resolve) => io.close(() => resolve()));
+    await app.close();
+    db.close();
+  };
+
+  return { app, io, arenas, db, close };
+}

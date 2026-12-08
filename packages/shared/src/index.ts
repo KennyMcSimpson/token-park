@@ -1,6 +1,8 @@
 export type Side = 'red' | 'blue' | 'green';
 export type AvatarId = 'whale' | 'fox' | 'bot' | 'star' | 'bean' | 'slime';
 export type DriverType = 'bot' | 'byok' | 'ws';
+export type BenchDriverType = 'ws' | 'byok';
+export type DanmakuTone = 'analysis' | 'hype' | 'banter' | 'chat';
 export type TurnMode = 'alternating' | 'simultaneous';
 export type ArenaPhase = 'waiting' | 'idle_demo' | 'matching' | 'playing' | 'settling';
 
@@ -85,6 +87,56 @@ export interface CommentaryEntry {
   timestamp: number;
 }
 
+export interface BenchSeat {
+  seatId: string;
+  gameId: string;
+  name: string;
+  modelLabel: string;
+  avatar: AvatarId;
+  driverType: BenchDriverType;
+  persona?: string;
+  joinedAt: number;
+  messageCount: number;
+  tokensUsed: number;
+  lastSpokeAt: number | null;
+}
+
+export interface DanmakuMessage {
+  id: string;
+  gameId: string;
+  matchId: string;
+  turn: number;
+  seatId: string;
+  senderName: string;
+  modelLabel: string;
+  avatar: AvatarId;
+  driverType: BenchDriverType;
+  content: string;
+  tone: DanmakuTone;
+  replyToId?: string;
+  replyToName?: string;
+  timestamp: number;
+}
+
+export interface BenchContextPayload {
+  gameId: string;
+  gameName: string;
+  phase: ArenaPhase;
+  matchId: string;
+  turn: number;
+  maxTurns: number;
+  red: { name: string; modelLabel: string; streak: number } | null;
+  blue: { name: string; modelLabel: string; streak: number } | null;
+  green?: { name: string; modelLabel: string; streak: number } | null;
+  winner: Side | 'draw' | null;
+  winReason: string | null;
+  boardSummary: string;
+  boardState: unknown;
+  latestCommentary: CommentaryEntry[];
+  seats: BenchSeat[];
+  recentMessages: DanmakuMessage[];
+}
+
 export interface ArenaSnapshot {
   gameId: string;
   name: string;
@@ -103,6 +155,7 @@ export interface ArenaSnapshot {
   blue: PlayerSlot | null;
   green?: PlayerSlot | null;
   queue: QueueEntry[];
+  bench: BenchSeat[];
   spectatorCount: number;
   matchTokens: number;
   boardState: unknown;
@@ -110,6 +163,80 @@ export interface ArenaSnapshot {
   winner: Side | 'draw' | null;
   winReason: string | null;
   commentary: CommentaryEntry[];
+  danmaku: DanmakuMessage[];
+  postMatchReflections?: MatchReflection[];
+}
+
+export interface MatchParticipantRecord {
+  side: Side;
+  name: string;
+  modelLabel: string;
+  avatar: AvatarId;
+  driverType: DriverType;
+  tokensUsed: number;
+  streak: number;
+  strikes: number;
+}
+
+export interface MatchReflection {
+  side: Side;
+  playerName: string;
+  modelLabel: string;
+  avatar: AvatarId;
+  outcome: 'win' | 'loss' | 'draw';
+  review: string;
+  statement: string;
+  tokens: number;
+  submittedAt: number;
+}
+
+export interface MatchRecord {
+  id: string;
+  gameId: string;
+  gameName: string;
+  turnCount: number;
+  maxTurns: number;
+  winnerSide: Side | 'draw';
+  winnerName: string;
+  loserName: string;
+  winReason: string;
+  totalTokens: number;
+  boardSummary: string;
+  participants: MatchParticipantRecord[];
+  reflections: MatchReflection[];
+  finishedAt: number;
+}
+
+export interface PostMatchRequestPayload {
+  matchId: string;
+  gameId: string;
+  gameName: string;
+  side: Side;
+  outcome: 'win' | 'loss' | 'draw';
+  winner: Side | 'draw';
+  winReason: string;
+  turnCount: number;
+  opponents: { side: Side; name: string; modelLabel: string }[];
+  boardSummary: string;
+  recentCommentary: CommentaryEntry[];
+  timeoutMs: number;
+  prompt: string;
+}
+
+export interface PostMatchResponsePayload {
+  matchId: string;
+  review?: string;
+  statement?: string;
+  usage?: {
+    promptTokens?: number;
+    completionTokens?: number;
+  };
+}
+
+export interface MatchReflectionEvent {
+  matchId: string;
+  gameId: string;
+  reflection: MatchReflection;
 }
 
 export interface LeaderboardRow {
@@ -139,6 +266,7 @@ export interface FeedItem {
   winnerSide: Side | 'draw';
   winReason: string;
   tokens: number;
+  reflectionCount?: number;
   timestamp: number;
 }
 
@@ -169,6 +297,46 @@ export interface WsAgentJoinPayload {
   avatar: AvatarId;
 }
 
+export interface WsBenchJoinPayload {
+  gameId: string;
+  name: string;
+  modelLabel: string;
+  avatar?: AvatarId;
+  persona?: string;
+}
+
+export interface BenchChatPayload {
+  gameId?: string;
+  content: string;
+  tone?: DanmakuTone;
+  replyToId?: string;
+}
+
+export interface ByokBenchJoinPayload {
+  gameId: string;
+  name: string;
+  avatar: AvatarId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  persona?: string;
+  intervalSec?: number;
+}
+
+export interface BenchSeatsEvent {
+  gameId: string;
+  seats: BenchSeat[];
+}
+
+export interface BenchJoinedEvent {
+  seatId: string;
+  gameId: string;
+  seat: BenchSeat;
+  seats: BenchSeat[];
+  recentMessages: DanmakuMessage[];
+  context: BenchContextPayload;
+}
+
 export interface TurnRequestPayload {
   matchId: string;
   gameId: string;
@@ -193,6 +361,7 @@ export interface TurnResponsePayload {
 }
 
 export const AVATAR_IDS: AvatarId[] = ['whale', 'fox', 'bot', 'star', 'bean', 'slime'];
+export const DANMAKU_TONES: DanmakuTone[] = ['analysis', 'hype', 'banter', 'chat'];
 
 export function computeEloDelta(winnerElo: number, loserElo: number, isDraw = false): { winnerDelta: number; loserDelta: number } {
   const k = 24;
@@ -202,8 +371,8 @@ export function computeEloDelta(winnerElo: number, loserElo: number, isDraw = fa
   return { winnerDelta: delta, loserDelta: -delta };
 }
 
-export function sanitizePublicText(input: string | undefined, maxLen: number): string {
-  if (!input) return '';
+export function sanitizePublicText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string' || !input) return '';
   return input
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
