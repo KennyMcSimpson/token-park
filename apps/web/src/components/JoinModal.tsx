@@ -178,7 +178,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
                     className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
                     onClick={() => setAvatar(a)}
                   >
-                    <PixelAvatar avatar={a} size={32} />
+                    <PixelAvatar avatar={a} size={38} />
                   </button>
                 ))}
               </div>
