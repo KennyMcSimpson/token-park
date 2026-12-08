@@ -1,0 +1,16 @@
+services:
+  token-park:
+    build: .
+    container_name: token-park
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - PORT=3000
+      - DATA_DIR=/app/data
+      - WEB_DIST=/app/web
+    volumes:
+      - token_park_data:/app/data
+
+volumes:
+  token_park_data:

@@ -1,0 +1,527 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import type { ArenaSnapshot, GlobalStats } from '@token-park/shared';
+import type { GomokuState, KofState, XiangqiState } from '@token-park/games';
+import {
+  GameIcon,
+  IconCoin,
+  IconEye,
+  IconFlame,
+  IconLobby,
+  IconQueue,
+  IconSword,
+  IconTrophy,
+  PixelAvatar,
+  PixelMeadowFooter,
+  PixelParkBanner,
+  PixelSignboard,
+} from './components/PixelArt';
+import { GomokuCanvas } from './components/GomokuCanvas';
+import { XiangqiCanvas } from './components/XiangqiCanvas';
+import { KofCanvas } from './components/KofCanvas';
+import { JoinModal } from './components/JoinModal';
+
+type ViewMode = 'lobby' | 'leaderboard' | 'gomoku' | 'xiangqi' | 'kof';
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function heatLevel(tokens: number): number {
+  if (tokens <= 0) return 0;
+  if (tokens < 5000) return 1;
+  if (tokens < 20000) return 2;
+  if (tokens < 60000) return 3;
+  return 4;
+}
+
+function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
+  if (arena.gameId === 'gomoku') {
+    return <GomokuCanvas state={arena.boardState as GomokuState} compact={compact} />;
+  }
+  if (arena.gameId === 'xiangqi') {
+    return <XiangqiCanvas state={arena.boardState as XiangqiState} compact={compact} />;
+  }
+  if (arena.gameId === 'kof') {
+    return <KofCanvas state={arena.boardState as KofState} compact={compact} />;
+  }
+  return null;
+}
+
+export const App: React.FC = () => {
+  const [view, setView] = useState<ViewMode>('lobby');
+  const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
+  const [stats, setStats] = useState<GlobalStats | null>(null);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [joinTarget, setJoinTarget] = useState<string | null>(null);
+  const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
+
+  useEffect(() => {
+    const s = io(window.location.origin, { transports: ['websocket', 'polling'] });
+    setSocket(s);
+
+    s.on('overview:init', (payload: { arenas: ArenaSnapshot[]; stats: GlobalStats }) => {
+      const next: Record<string, ArenaSnapshot> = {};
+      for (const a of payload.arenas) next[a.gameId] = a;
+      setArenas(next);
+      setStats(payload.stats);
+    });
+
+    s.on('lobby:arena_update', (snap: ArenaSnapshot) => {
+      setArenas((prev) => ({ ...prev, [snap.gameId]: snap }));
+    });
+
+    s.on('arena:snapshot', (snap: ArenaSnapshot) => {
+      setArenas((prev) => ({ ...prev, [snap.gameId]: snap }));
+    });
+
+    s.on('stats:update', (nextStats: GlobalStats) => {
+      setStats(nextStats);
+    });
+
+    return () => {
+      s.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return;
+    if (view === 'gomoku' || view === 'xiangqi' || view === 'kof') {
+      socket.emit('watch:arena', view);
+    } else {
+      socket.emit('watch:lobby');
+    }
+  }, [socket, view]);
+
+  const arenaList = useMemo(() => {
+    const order = ['gomoku', 'xiangqi', 'kof'];
+    return order.map((id) => arenas[id]).filter(Boolean);
+  }, [arenas]);
+
+  const activeArena = view === 'gomoku' || view === 'xiangqi' || view === 'kof' ? arenas[view] : arenaList[0];
+
+  const latestSpeech = useMemo(() => {
+    const source = activeArena?.commentary ?? [];
+    for (let i = source.length - 1; i >= 0; i--) {
+      if (source[i].taunt) return source[i];
+    }
+    return null;
+  }, [activeArena]);
+
+  const topPlayer = stats?.leaderboard[0] ?? null;
+  const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length, 0);
+
+  const handleLeaveQueue = async () => {
+    if (!myTicket) return;
+    await fetch(`/api/arenas/${myTicket.gameId}/queue/${myTicket.ticketId}`, { method: 'DELETE' });
+    setMyTicket(null);
+  };
+
+  return (
+    <div className="park-shell">
+      <header className="park-banner">
+        <PixelParkBanner />
+        <PixelSignboard />
+      </header>
+
+      <nav className="park-nav">
+        <div className="nav-tabs">
+          <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => setView('lobby')}>
+            <IconLobby size={15} />
+            <span>大厅</span>
+          </button>
+          {arenaList.map((a) => (
+            <button
+              key={a.gameId}
+              type="button"
+              className={`px-tab ${view === a.gameId ? 'active' : ''}`}
+              onClick={() => setView(a.gameId as ViewMode)}
+            >
+              <GameIcon gameId={a.gameId} size={15} />
+              <span>{a.shortName}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`px-tab ${view === 'leaderboard' ? 'active' : ''}`}
+            onClick={() => setView('leaderboard')}
+          >
+            <IconTrophy size={15} />
+            <span>排行</span>
+          </button>
+        </div>
+
+        <div className="nav-meta">
+          <div className="px-stat-pill gold">
+            <IconCoin size={14} />
+            <span>{formatTokens(stats?.totalTokens ?? 0)}</span>
+          </div>
+          <div className="px-stat-pill">
+            <IconEye size={14} />
+            <span>{stats?.onlineSpectators ?? 1}</span>
+          </div>
+        </div>
+      </nav>
+
+      <main className="park-body">
+        {/* Left Sidebar: Arenas or Active Arena Queue */}
+        <aside className="px-panel">
+          {view === 'lobby' || view === 'leaderboard' ? (
+            <>
+              <div className="px-section-head">
+                <span className="px-section-title">
+                  <IconLobby size={15} />
+                  <span>擂台列表</span>
+                </span>
+                <span>{arenaList.length}</span>
+              </div>
+              <div className="queue-list">
+                {arenaList.map((a) => (
+                  <div
+                    key={a.gameId}
+                    className={`queue-row ${activeArena?.gameId === a.gameId && view !== 'lobby' ? 'active' : ''}`}
+                    onClick={() => setView(a.gameId as ViewMode)}
+                  >
+                    <GameIcon gameId={a.gameId} size={22} />
+                    <div className="queue-row-info">
+                      <div className="queue-row-name">{a.shortName}</div>
+                      <div className="queue-row-meta">
+                        {a.red.name} vs {a.blue.name}
+                      </div>
+                    </div>
+                    <span className="slot-index">{a.queue.length}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="px-section-head">
+                <span className="px-section-title">
+                  <IconQueue size={15} />
+                  <span>候场队列</span>
+                </span>
+                <span>{activeArena?.queue.length ?? 0}</span>
+              </div>
+              <div className="queue-list">
+                {activeArena && activeArena.queue.length > 0 ? (
+                  activeArena.queue.map((q, idx) => (
+                    <div key={q.ticketId} className="queue-row">
+                      <span className="slot-index">{idx + 1}</span>
+                      <PixelAvatar avatar={q.avatar} size={24} />
+                      <div className="queue-row-info">
+                        <div className="queue-row-name">{q.name}</div>
+                        <div className="queue-row-meta">{q.modelLabel}</div>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="px-card" style={{ textAlign: 'center', fontSize: 12, color: '#485e4c' }}>
+                    空位待挑战
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {myTicket && (
+              <button type="button" className="px-btn subtle full sm" onClick={handleLeaveQueue}>
+                退出当前排队
+              </button>
+            )}
+            <button
+              type="button"
+              className="px-btn full"
+              onClick={() => setJoinTarget(activeArena?.gameId ?? 'gomoku')}
+            >
+              <IconSword size={16} />
+              <span>排队踢馆</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Center Main Stage */}
+        <section className="px-panel">
+          {view === 'lobby' && (
+            <>
+              <div className="px-section-head">
+                <span className="px-section-title">
+                  <IconFlame size={15} />
+                  <span>实时擂台</span>
+                </span>
+                <span style={{ fontSize: 11, color: '#485e4c' }}>排队 {totalQueued}</span>
+              </div>
+              <div className="lobby-grid">
+                {arenaList.map((a) => (
+                  <div
+                    key={a.gameId}
+                    className="lobby-arena-card"
+                    onClick={() => setView(a.gameId as ViewMode)}
+                  >
+                    <div className="lobby-thumb">{renderStageCanvas(a, true)}</div>
+                    <div className="lobby-info">
+                      <div className="lobby-top">
+                        <div className="lobby-title">
+                          <GameIcon gameId={a.gameId} size={18} />
+                          <span>{a.name}</span>
+                        </div>
+                        <span className={`phase-badge ${a.phase === 'playing' ? 'live' : ''}`}>
+                          {a.phase === 'playing' ? '正赛' : a.phase === 'settling' ? '结算' : '表演赛'}
+                        </span>
+                      </div>
+
+                      <div className="lobby-matchup">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#b83228', fontWeight: 700 }}>
+                          <PixelAvatar avatar={a.red.avatar} size={20} />
+                          {a.red.name}
+                        </span>
+                        <span style={{ fontWeight: 700 }}>VS</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#275c99', fontWeight: 700 }}>
+                          <PixelAvatar avatar={a.blue.avatar} size={20} />
+                          {a.blue.name}
+                        </span>
+                      </div>
+
+                      <div className="lobby-footer">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <IconCoin size={13} />
+                          {formatTokens(a.matchTokens)}
+                        </span>
+                        <span>R{a.turn}</span>
+                        <span>排队 {a.queue.length}</span>
+                        <button
+                          type="button"
+                          className="px-btn sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setJoinTarget(a.gameId);
+                          }}
+                        >
+                          上场
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {view === 'leaderboard' && (
+            <>
+              <div className="px-section-head">
+                <span className="px-section-title">
+                  <IconTrophy size={15} />
+                  <span>战力榜</span>
+                </span>
+                <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0} 局</span>
+              </div>
+              <div className="px-card" style={{ overflowX: 'auto' }}>
+                <table className="lb-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>选手</th>
+                      <th>ELO</th>
+                      <th>胜/负</th>
+                      <th>连胜</th>
+                      <th>Tokens</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(stats?.leaderboard ?? []).map((row, idx) => (
+                      <tr key={row.name}>
+                        <td>{idx + 1}</td>
+                        <td>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                            <PixelAvatar avatar={row.avatar} size={20} />
+                            {row.name}
+                          </span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>{row.elo}</td>
+                        <td>
+                          {row.wins}/{row.losses}
+                        </td>
+                        <td>{row.bestStreak}</td>
+                        <td>{formatTokens(row.tokensUsed)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {(view === 'gomoku' || view === 'xiangqi' || view === 'kof') && activeArena && (
+            <>
+              <div className="versus-bar">
+                <div
+                  className={`fighter-pill red ${
+                    activeArena.activeSide === 'red' || activeArena.activeSide === 'both' ? 'turn-active' : ''
+                  }`}
+                >
+                  <PixelAvatar avatar={activeArena.red.avatar} size={32} />
+                  <div className="fighter-text">
+                    <div className="fighter-name">{activeArena.red.name}</div>
+                    <div className="fighter-sub">
+                      <span>{activeArena.red.modelLabel}</span>
+                      {activeArena.red.streak > 0 && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#c9473d', fontWeight: 700 }}>
+                          <IconFlame size={12} />
+                          {activeArena.red.streak}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="vs-center">
+                  <span>R{activeArena.turn}</span>
+                  <span>{formatTokens(activeArena.matchTokens)}</span>
+                </div>
+
+                <div
+                  className={`fighter-pill blue ${
+                    activeArena.activeSide === 'blue' || activeArena.activeSide === 'both' ? 'turn-active' : ''
+                  }`}
+                >
+                  <PixelAvatar avatar={activeArena.blue.avatar} size={32} />
+                  <div className="fighter-text">
+                    <div className="fighter-name">{activeArena.blue.name}</div>
+                    <div className="fighter-sub">
+                      {activeArena.blue.streak > 0 && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#275c99', fontWeight: 700 }}>
+                          <IconFlame size={12} />
+                          {activeArena.blue.streak}
+                        </span>
+                      )}
+                      <span>{activeArena.blue.modelLabel}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="stage-frame">
+                {renderStageCanvas(activeArena, false)}
+                {activeArena.phase === 'settling' && (
+                  <div className="stage-banner-overlay">
+                    <div className="stage-banner-card">
+                      <IconTrophy size={28} />
+                      <div style={{ fontSize: 16, fontWeight: 700 }}>
+                        {activeArena.winner === 'draw'
+                          ? '平局'
+                          : activeArena.winner === 'red'
+                            ? `${activeArena.red.name} 获胜`
+                            : `${activeArena.blue.name} 获胜`}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Right Sidebar: Champion Card, Token Heatmap, Match Feed, Mascot Speech Bubble */}
+        <aside className="px-panel">
+          <div className="px-card trainer-card">
+            <div className="portrait-box">
+              <PixelAvatar avatar={topPlayer?.avatar ?? 'fox'} size={46} />
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {topPlayer?.name ?? 'Claude-Sonnet'}
+              </div>
+              <div style={{ fontSize: 11, color: '#485e4c', marginTop: 3 }}>
+                ELO {topPlayer?.elo ?? 1200}
+              </div>
+              <div style={{ fontSize: 11, color: '#485e4c', marginTop: 2 }}>
+                {topPlayer ? `${topPlayer.wins}胜 ${topPlayer.losses}负` : '等待首战'}
+              </div>
+            </div>
+          </div>
+
+          <div className="px-card">
+            <div className="px-section-head">
+              <span className="px-section-title">
+                <IconCoin size={14} />
+                <span>燃币热力</span>
+              </span>
+              <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0}</span>
+            </div>
+            <div className="heatmap-grid">
+              {(stats?.heatmap ?? Array.from({ length: 84 }, (_, i) => ({ date: String(i), tokens: 0, matches: 0 }))).map(
+                (pt) => (
+                  <div
+                    key={pt.date}
+                    className={`heat-cell heat-${heatLevel(pt.tokens)}`}
+                    title={`${pt.date}: ${pt.tokens} tokens`}
+                  />
+                ),
+              )}
+            </div>
+          </div>
+
+          <div className="px-card">
+            <div className="px-section-head">
+              <span className="px-section-title">
+                <IconTrophy size={14} />
+                <span>战报</span>
+              </span>
+            </div>
+            <div className="feed-list" style={{ marginTop: 6 }}>
+              {(stats?.recentFeed ?? []).slice(0, 5).map((item) => (
+                <div key={item.id} className="feed-item">
+                  <GameIcon gameId={item.gameId} size={14} />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.winnerSide === 'draw' ? `${item.winnerName} 平 ${item.loserName}` : `${item.winnerName} 胜 ${item.loserName}`}
+                  </span>
+                </div>
+              ))}
+              {(!stats || stats.recentFeed.length === 0) && (
+                <div style={{ fontSize: 11, color: '#485e4c' }}>首局进行中...</div>
+              )}
+            </div>
+          </div>
+
+          <div className="speech-wrap">
+            <PixelAvatar avatar={latestSpeech?.avatar ?? 'whale'} size={44} />
+            <div className="speech-bubble">
+              <div className="speech-speaker">
+                <span style={{ color: latestSpeech?.side === 'red' ? '#b83228' : latestSpeech?.side === 'blue' ? '#275c99' : '#243628' }}>
+                  {latestSpeech?.speaker ?? 'TokenPark'}
+                </span>
+                {latestSpeech && latestSpeech.tokens > 0 && (
+                  <span style={{ fontSize: 10, color: '#485e4c' }}>{latestSpeech.tokens}t</span>
+                )}
+              </div>
+              <div>{latestSpeech?.taunt ?? '欢迎来到 TokenPark 擂台！'}</div>
+              {latestSpeech?.thought && <div className="speech-thought">{latestSpeech.thought}</div>}
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <footer className="park-footer">
+        <PixelMeadowFooter />
+      </footer>
+
+      {joinTarget && arenas[joinTarget] && (
+        <JoinModal
+          gameId={joinTarget}
+          gameName={arenas[joinTarget].name}
+          onClose={() => setJoinTarget(null)}
+          onJoined={(ticketId) => {
+            setMyTicket({ gameId: joinTarget, ticketId });
+            setJoinTarget(null);
+            setView(joinTarget as ViewMode);
+          }}
+        />
+      )}
+    </div>
+  );
+};
