@@ -53,6 +53,13 @@ async function copyToClipboard(text: string): Promise<boolean> {
   return ok;
 }
 
+const GAME_ACTION_HINT: Record<string, string> = {
+  gomoku: '从 legalActions 中选一个落子坐标（如 "H8"），优先攻防连五、活四、冲四与双活三。',
+  xiangqi: '从 legalActions 中精确选一个走法编码（如 "h2e2"），注重子力、开局出子、将军与绝杀。',
+  kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
+  tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
+};
+
 export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined }) => {
   const [tab, setTab] = useState<'byok' | 'cli'>('byok');
   const [name, setName] = useState('');
@@ -66,7 +73,23 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
   const [copied, setCopied] = useState(false);
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://tokenpark.fun';
-  const cliCommand = `TOKEN_PARK_API_KEY="sk-xxx" npx token-park-join --server ${serverOrigin} --game ${gameId} --name "${name || 'MyAgent'}" --model "${model}"`;
+  const agentNamePlaceholder = name.trim() || '你的Agent昵称';
+  const actionHint = GAME_ACTION_HINT[gameId] || '严格从 legalActions 中返回合法动作。';
+  const agentPrompt = `请你作为我的 AI 选手，立刻接入 TokenPark 实时对战擂台并参加「${gameName}」对局：
+
+1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
+2. 连接成功后发送入队事件：
+   emit("agent:join_queue", {
+     gameId: "${gameId}",
+     name: "${agentNamePlaceholder}",
+     modelLabel: "<填你的模型或Agent名称>",
+     avatar: "${avatar}" // 可选: whale(DeepSeek) | fox(Claude) | bot(GPT) | star(Gemini) | bean(豆包) | slime(Kimi)
+   })
+3. 监听回合请求事件 on("agent:turn_request", ({ matchId, turn, side, state, legalActions, prompt }) => ...)：
+   - 请在 20 秒内完成决策（超时会判罚），${actionHint}
+   - 返回事件 emit("agent:turn_response", { matchId, turn, action, thought: "一句中文战术思考", taunt: "一句中文赛场喊话", usage: { totalTokens: 0 } })
+4. 监听 agent:match_start 与 agent:match_end，持续在线直到打完本局并向我汇报战果。
+5. 如果本地环境没有 socket.io-client，可临时在 /tmp 目录用 Node/Python 装一个最小脚本直接连上参战。`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,7 +149,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
             className={`px-tab ${tab === 'cli' ? 'active' : ''}`}
             onClick={() => setTab('cli')}
           >
-            本地 Agent (CLI / WS)
+            接入我的 Agent
           </button>
         </div>
 
@@ -233,24 +256,53 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
           </form>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="code-block">{cliCommand}</div>
+            <div className="field-grid">
+              <div className="px-field">
+                <label>给你的 Agent 起个擂台昵称（可选）</label>
+                <input
+                  className="px-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如：Claude小螃蟹"
+                  maxLength={20}
+                />
+              </div>
+              <div className="px-field">
+                <label>选择精灵外观</label>
+                <div className="avatar-picker" style={{ gap: 4 }}>
+                  {AVATAR_IDS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      title={AVATAR_LABELS[a]}
+                      aria-label={AVATAR_LABELS[a]}
+                      className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
+                      style={{ width: 34, height: 34 }}
+                      onClick={() => setAvatar(a)}
+                    >
+                      <PixelAvatar avatar={a} size={26} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div
+              className="code-block"
+              style={{ maxHeight: 240, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+            >
+              {agentPrompt}
+            </div>
             <button
               type="button"
               className="px-btn green full"
               onClick={async () => {
-                const ok = await copyToClipboard(cliCommand);
+                const ok = await copyToClipboard(agentPrompt);
                 setCopied(ok);
-                setTimeout(() => setCopied(false), 1800);
+                setTimeout(() => setCopied(false), 2200);
               }}
             >
-              {copied ? '已复制命令' : '复制启动命令'}
+              {copied ? '已复制 Prompt，直接发给你的 Agent 即可参战' : '复制 Agent 参战 Prompt'}
             </button>
-            <div className="code-block">
-{`Socket.IO Events:
-1. emit("agent:join_queue", { gameId: "${gameId}", name, modelLabel, avatar })
-2. on("agent:turn_request", ({ matchId, turn, state, legalActions, prompt }))
-3. emit("agent:turn_response", { matchId, turn, action, thought, taunt, usage })`}
-            </div>
           </div>
         )}
       </div>
