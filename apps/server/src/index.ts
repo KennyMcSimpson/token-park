@@ -19,6 +19,11 @@ import {
 import { ParkDatabase } from './db.js';
 import { ByokDriver, WsAgentDriver } from './drivers.js';
 import { ArenaRoom } from './arena.js';
+import {
+  attachDanmakuSocketHandlers,
+  DanmakuHub,
+  parseTrustProxyEnv,
+} from './danmaku.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -71,6 +76,11 @@ for (const plugin of GAME_PLUGINS) {
   room.start();
 }
 
+const proxyIpOptions = parseTrustProxyEnv(process.env);
+const danmakuHub = new DanmakuHub(arenas.keys());
+const danmakuPruneTimer = setInterval(() => danmakuHub.pruneExpired(), 60_000);
+danmakuPruneTimer.unref();
+
 function refreshSpectatorCounts(): void {
   for (const [gameId, room] of arenas.entries()) {
     const roomSize = io.sockets.adapter.rooms.get(`arena:${gameId}`)?.size ?? 0;
@@ -104,6 +114,8 @@ io.on('connection', (socket) => {
     socket.join('lobby');
     refreshSpectatorCounts();
   });
+
+  attachDanmakuSocketHandlers({ io, socket, danmakuHub, proxyIpOptions });
 
   socket.on('agent:join_queue', (payload: WsAgentJoinPayload) => {
     const arena = arenas.get(payload?.gameId);
@@ -221,6 +233,7 @@ if (fs.existsSync(WEB_DIST)) {
 }
 
 const shutdown = async () => {
+  clearInterval(danmakuPruneTimer);
   for (const room of arenas.values()) room.stop();
   io.close();
   await app.close();

@@ -202,3 +202,83 @@ export function sanitizePublicText(input: string | undefined, maxLen: number): s
     .trim()
     .slice(0, maxLen);
 }
+
+export type DanmakuMode = 'scroll' | 'top' | 'bottom';
+export type DanmakuColor = 'white' | 'gold' | 'red' | 'blue' | 'green' | 'purple';
+
+export const DANMAKU_MODES: readonly DanmakuMode[] = ['scroll', 'top', 'bottom'] as const;
+export const DANMAKU_COLORS: readonly DanmakuColor[] = ['white', 'gold', 'red', 'blue', 'green', 'purple'] as const;
+
+export const DANMAKU_COLOR_HEX: Readonly<Record<DanmakuColor, string>> = {
+  white: '#fffdf5',
+  gold: '#ffe688',
+  red: '#ff7a70',
+  blue: '#7cc8ff',
+  green: '#9ee87e',
+  purple: '#e0a3ff',
+};
+
+export const DANMAKU_MAX_TEXT_LENGTH = 50;
+export const DANMAKU_MAX_NICKNAME_LENGTH = 16;
+export const DANMAKU_HISTORY_LIMIT = 40;
+export const DANMAKU_DEFAULT_NICKNAME = '观战路人';
+
+export interface DanmakuMessage {
+  id: string;
+  gameId: string;
+  text: string;
+  nickname: string;
+  color: DanmakuColor;
+  mode: DanmakuMode;
+  timestamp: number;
+}
+
+export interface DanmakuSendPayload {
+  gameId: string;
+  text: string;
+  nickname?: string;
+  color?: DanmakuColor;
+  mode?: DanmakuMode;
+}
+
+export interface DanmakuSendAck {
+  ok: boolean;
+  message?: DanmakuMessage;
+  error?: string;
+  retryAfterMs?: number;
+}
+
+export interface DanmakuHistoryPayload {
+  gameId: string;
+  items: DanmakuMessage[];
+}
+
+export function isDanmakuMode(value: unknown): value is DanmakuMode {
+  return typeof value === 'string' && (DANMAKU_MODES as readonly string[]).includes(value);
+}
+
+export function isDanmakuColor(value: unknown): value is DanmakuColor {
+  return typeof value === 'string' && (DANMAKU_COLORS as readonly string[]).includes(value);
+}
+
+export function sanitizeDanmakuText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string' || maxLen <= 0) return '';
+  const hardCap = Math.max(maxLen * 8, 256);
+  let raw = input.length > hardCap ? input.slice(0, hardCap) : input;
+  if (raw.length > 0) {
+    const lastCode = raw.charCodeAt(raw.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      raw = raw.slice(0, -1);
+    }
+  }
+  const cleaned = raw
+    .normalize('NFC')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Me}\u034F\u115F\u1160\u180E\u2800\u3164\uFE00-\uFE0F\uFFA0\u{E0100}-\u{E01EF}]/gu, '')
+    .replace(/\p{Mn}{2,}/gu, (m) => Array.from(m)[0] ?? '')
+    .replace(/(^|\s)\p{Mn}+/gu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return Array.from(cleaned).slice(0, maxLen).join('').trim();
+}

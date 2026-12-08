@@ -191,6 +191,12 @@ class RetroSfxEngine {
     this.playTone(140, 32, 0.34, 'sawtooth', 0.25);
     this.playNoise(0.2, 1100, 0.16, 0.08);
   }
+
+  // === Danmaku UI SFX ===
+  danmakuSend(): void {
+    this.playTone(580, 860, 0.055, 'triangle', 0.075, 0);
+    this.playTone(860, 1140, 0.05, 'square', 0.035, 0.03);
+  }
 }
 
 export const sfx = new RetroSfxEngine();

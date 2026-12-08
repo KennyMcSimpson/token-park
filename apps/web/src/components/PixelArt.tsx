@@ -382,6 +382,137 @@ export const IconSoundOff: React.FC<IconProps> = ({ size = 14 }) => (
   </svg>
 );
 
+export function IconDanmakuOn({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
+      {/* Crisp pixel speech-scroll outline */}
+      <rect x="2" y="2" width="12" height="1" fill="#243628" />
+      <rect x="1" y="3" width="1" height="8" fill="#243628" />
+      <rect x="14" y="3" width="1" height="8" fill="#243628" />
+      <rect x="2" y="11" width="2" height="1" fill="#243628" />
+      <rect x="6" y="11" width="8" height="1" fill="#243628" />
+      <rect x="3" y="12" width="1" height="2" fill="#243628" />
+      <rect x="5" y="12" width="1" height="1" fill="#243628" />
+      <rect x="4" y="13" width="1" height="1" fill="#243628" />
+      {/* Cream & golden top-bevel fill */}
+      <rect x="2" y="3" width="12" height="8" fill="#f4edd7" />
+      <rect x="2" y="3" width="12" height="1" fill="#ffe688" />
+      <rect x="2" y="10" width="12" height="1" fill="#e8ddbe" />
+      <rect x="4" y="11" width="2" height="1" fill="#f4edd7" />
+      <rect x="4" y="12" width="1" height="1" fill="#f4edd7" />
+      {/* 3 flying bullet-comment text & speed bars */}
+      <rect x="3" y="5" width="6" height="1" fill="#243628" />
+      <rect x="10" y="5" width="3" height="1" fill="#d19b28" />
+      <rect x="5" y="7" width="6" height="1" fill="#243628" />
+      <rect x="12" y="7" width="1" height="1" fill="#f5ce54" />
+      <rect x="3" y="9" width="5" height="1" fill="#243628" />
+      <rect x="9" y="9" width="3" height="1" fill="#d19b28" />
+    </svg>
+  );
+}
+
+export function IconDanmakuOff({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
+      {/* Muted speech-scroll outline */}
+      <rect x="2" y="2" width="12" height="1" fill="#485e4c" />
+      <rect x="1" y="3" width="1" height="8" fill="#485e4c" />
+      <rect x="14" y="3" width="1" height="8" fill="#485e4c" />
+      <rect x="2" y="11" width="2" height="1" fill="#485e4c" />
+      <rect x="6" y="11" width="8" height="1" fill="#485e4c" />
+      <rect x="3" y="12" width="1" height="2" fill="#485e4c" />
+      <rect x="5" y="12" width="1" height="1" fill="#485e4c" />
+      <rect x="4" y="13" width="1" height="1" fill="#485e4c" />
+      {/* Muted sage-grey fill & faded bars */}
+      <rect x="2" y="3" width="12" height="8" fill="#c7d4c9" />
+      <rect x="2" y="10" width="12" height="1" fill="#b4c4b7" />
+      <rect x="4" y="11" width="2" height="1" fill="#c7d4c9" />
+      <rect x="4" y="12" width="1" height="1" fill="#c7d4c9" />
+      <rect x="3" y="5" width="6" height="1" fill="#7d9181" />
+      <rect x="5" y="7" width="6" height="1" fill="#7d9181" />
+      <rect x="3" y="9" width="5" height="1" fill="#7d9181" />
+      {/* Crisp pixel diagonal red slash with dark ink shadow */}
+      <rect x="1" y="2" width="1" height="1" fill="#243628" />
+      <rect x="2" y="3" width="1" height="1" fill="#243628" />
+      <rect x="3" y="4" width="1" height="1" fill="#243628" />
+      <rect x="4" y="5" width="1" height="1" fill="#243628" />
+      <rect x="5" y="6" width="1" height="1" fill="#243628" />
+      <rect x="6" y="7" width="1" height="1" fill="#243628" />
+      <rect x="7" y="8" width="1" height="1" fill="#243628" />
+      <rect x="8" y="9" width="1" height="1" fill="#243628" />
+      <rect x="9" y="10" width="1" height="1" fill="#243628" />
+      <rect x="10" y="11" width="1" height="1" fill="#243628" />
+      <rect x="11" y="12" width="1" height="1" fill="#243628" />
+      <rect x="12" y="13" width="1" height="1" fill="#243628" />
+      <rect x="13" y="14" width="1" height="1" fill="#243628" />
+      <rect x="1" y="1" width="2" height="1" fill="#c9473d" />
+      <rect x="2" y="2" width="2" height="1" fill="#c9473d" />
+      <rect x="3" y="3" width="2" height="1" fill="#c9473d" />
+      <rect x="4" y="4" width="2" height="1" fill="#c9473d" />
+      <rect x="5" y="5" width="2" height="1" fill="#c9473d" />
+      <rect x="6" y="6" width="2" height="1" fill="#c9473d" />
+      <rect x="7" y="7" width="2" height="1" fill="#c9473d" />
+      <rect x="8" y="8" width="2" height="1" fill="#c9473d" />
+      <rect x="9" y="9" width="2" height="1" fill="#c9473d" />
+      <rect x="10" y="10" width="2" height="1" fill="#c9473d" />
+      <rect x="11" y="11" width="2" height="1" fill="#c9473d" />
+      <rect x="12" y="12" width="2" height="1" fill="#c9473d" />
+      <rect x="13" y="13" width="2" height="1" fill="#c9473d" />
+    </svg>
+  );
+}
+
+export function IconDanmakuSettings({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
+      {/* Row 1 slider rail & knob */}
+      <rect x="1" y="2" width="14" height="2" fill="#243628" />
+      <rect x="3" y="1" width="4" height="4" fill="#243628" />
+      <rect x="4" y="2" width="2" height="2" fill="#f5ce54" />
+      <rect x="4" y="2" width="1" height="1" fill="#f4edd7" />
+      {/* Row 2 slider rail & knob */}
+      <rect x="1" y="7" width="14" height="2" fill="#243628" />
+      <rect x="9" y="6" width="4" height="4" fill="#243628" />
+      <rect x="10" y="7" width="2" height="2" fill="#f5ce54" />
+      <rect x="10" y="7" width="1" height="1" fill="#f4edd7" />
+      {/* Row 3 slider rail & knob */}
+      <rect x="1" y="12" width="14" height="2" fill="#243628" />
+      <rect x="5" y="11" width="4" height="4" fill="#243628" />
+      <rect x="6" y="12" width="2" height="2" fill="#f5ce54" />
+      <rect x="6" y="12" width="1" height="1" fill="#f4edd7" />
+    </svg>
+  );
+}
+
+export function IconDanmakuHistory({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" className={className} aria-hidden="true">
+      {/* Top wooden scroll roller with brass endcaps */}
+      <rect x="1" y="1" width="14" height="3" fill="#243628" />
+      <rect x="3" y="2" width="10" height="1" fill="#8c5a32" />
+      <rect x="2" y="2" width="1" height="1" fill="#f5ce54" />
+      <rect x="13" y="2" width="1" height="1" fill="#f5ce54" />
+      {/* Scroll parchment body */}
+      <rect x="2" y="4" width="1" height="7" fill="#243628" />
+      <rect x="13" y="4" width="1" height="7" fill="#243628" />
+      <rect x="3" y="4" width="10" height="7" fill="#f4edd7" />
+      <rect x="3" y="10" width="10" height="1" fill="#e8ddbe" />
+      {/* 3 message history lines (sender tag + text bar) */}
+      <rect x="4" y="5" width="2" height="1" fill="#8c5a32" />
+      <rect x="7" y="5" width="5" height="1" fill="#243628" />
+      <rect x="4" y="7" width="2" height="1" fill="#8c5a32" />
+      <rect x="7" y="7" width="4" height="1" fill="#243628" />
+      <rect x="4" y="9" width="2" height="1" fill="#8c5a32" />
+      <rect x="7" y="9" width="5" height="1" fill="#243628" />
+      {/* Bottom wooden scroll roller with brass endcaps */}
+      <rect x="1" y="11" width="14" height="3" fill="#243628" />
+      <rect x="3" y="12" width="10" height="1" fill="#8c5a32" />
+      <rect x="2" y="12" width="1" height="1" fill="#f5ce54" />
+      <rect x="13" y="12" width="1" height="1" fill="#f5ce54" />
+    </svg>
+  );
+}
+
 export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, size = 16 }) => {
   if (gameId === 'gomoku') return <IconGomoku size={size} />;
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;

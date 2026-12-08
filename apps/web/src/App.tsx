@@ -1,6 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { ArenaSnapshot, GlobalStats } from '@token-park/shared';
+import {
+  DANMAKU_HISTORY_LIMIT,
+  DANMAKU_MAX_NICKNAME_LENGTH,
+  DANMAKU_MAX_TEXT_LENGTH,
+  sanitizeDanmakuText,
+  type ArenaSnapshot,
+  type DanmakuColor,
+  type DanmakuHistoryPayload,
+  type DanmakuMessage,
+  type DanmakuMode,
+  type DanmakuSendAck,
+  type GlobalStats,
+} from '@token-park/shared';
 import type { GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
@@ -19,13 +31,25 @@ import {
   PixelSignboard,
 } from './components/PixelArt';
 import { sfx } from './utils/sfx';
+import { loadDanmakuPrefs, saveDanmakuPrefs, type DanmakuPrefs } from './utils/danmakuPrefs';
 import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
 import { JoinModal } from './components/JoinModal';
+import { DanmakuOverlay, type LiveDanmakuEvent } from './components/DanmakuOverlay';
+import { DanmakuBar } from './components/DanmakuBar';
 
 type ViewMode = 'lobby' | 'leaderboard' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
+type ArenaViewMode = 'gomoku' | 'xiangqi' | 'kof' | 'tank';
+
+const EMPTY_LIVE_DANMAKU: LiveDanmakuEvent[] = [];
+const EMPTY_DANMAKU_HISTORY: DanmakuMessage[] = [];
+const MAX_LIVE_DANMAKU_STREAM = 60;
+
+function isArenaView(view: string): view is ArenaViewMode {
+  return view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank';
+}
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -62,9 +86,103 @@ export const App: React.FC = () => {
   const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [joinTarget, setJoinTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
+  const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
+  const [danmakuHistoryByGame, setDanmakuHistoryByGame] = useState<Record<string, DanmakuMessage[]>>({});
+  const [liveDanmaku, setLiveDanmaku] = useState<{ gameId: ArenaViewMode | null; events: LiveDanmakuEvent[] }>({
+    gameId: null,
+    events: [],
+  });
+
+  const viewRef = useRef<ViewMode>(view);
+  viewRef.current = view;
+  const showAgentTauntsRef = useRef<boolean>(danmakuPrefs.showAgentTaunts);
+  showAgentTauntsRef.current = danmakuPrefs.showAgentTaunts;
+  const selfMessageIdsRef = useRef<Set<string>>(new Set());
+  const seenCommentaryByGameRef = useRef<Record<string, Set<string>>>({});
+  const seededCommentaryGamesRef = useRef<Set<string>>(new Set());
+
+  const selectView = useCallback((nextView: ViewMode) => {
+    viewRef.current = nextView;
+    setView(nextView);
+    setLiveDanmaku({ gameId: isArenaView(nextView) ? nextView : null, events: [] });
+  }, []);
+
+  const handleUpdateDanmakuPrefs = useCallback((patch: Partial<DanmakuPrefs>) => {
+    setDanmakuPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDanmakuPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const ingestCommentaryTaunts = useCallback((snap: ArenaSnapshot, seedOnly = false) => {
+    let seen = seenCommentaryByGameRef.current[snap.gameId];
+    if (!seen) {
+      seen = new Set<string>();
+      seenCommentaryByGameRef.current[snap.gameId] = seen;
+    }
+
+    if (seedOnly || !seededCommentaryGamesRef.current.has(snap.gameId)) {
+      for (const entry of snap.commentary) {
+        seen.add(entry.id);
+      }
+      if (seen.size > 200) {
+        const keep = Math.max(100, snap.commentary.length);
+        seen = new Set(Array.from(seen).slice(-keep));
+        seenCommentaryByGameRef.current[snap.gameId] = seen;
+      }
+      seededCommentaryGamesRef.current.add(snap.gameId);
+      return;
+    }
+
+    const freshTaunts: LiveDanmakuEvent[] = [];
+    for (const entry of snap.commentary) {
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      if (seen.size > 200) {
+        const recent = Array.from(seen).slice(-100);
+        seen = new Set(recent);
+        seenCommentaryByGameRef.current[snap.gameId] = seen;
+      }
+
+      if (
+        showAgentTauntsRef.current &&
+        viewRef.current === snap.gameId &&
+        entry.side !== 'system' &&
+        entry.taunt
+      ) {
+        const cleanedTaunt = sanitizeDanmakuText(entry.taunt, DANMAKU_MAX_TEXT_LENGTH);
+        if (!cleanedTaunt) continue;
+        const cleanedSpeaker = sanitizeDanmakuText(entry.speaker, DANMAKU_MAX_NICKNAME_LENGTH) || 'AI';
+        const sideLabel = entry.side === 'red' ? '红方' : entry.side === 'blue' ? '蓝方' : '金方';
+        const color: DanmakuColor =
+          entry.side === 'red' ? 'red' : entry.side === 'blue' ? 'blue' : 'gold';
+        freshTaunts.push({
+          id: `taunt_${entry.id}`,
+          text: `${cleanedSpeaker}: ${cleanedTaunt}`,
+          color,
+          mode: 'scroll',
+          badge: { label: sideLabel, tone: entry.side },
+        });
+      }
+    }
+
+    if (freshTaunts.length > 0 && isArenaView(snap.gameId)) {
+      const arenaGameId = snap.gameId;
+      setLiveDanmaku((prev) => {
+        if (viewRef.current !== arenaGameId) return prev;
+        const base = prev.gameId === arenaGameId ? prev.events : [];
+        return {
+          gameId: arenaGameId,
+          events: [...base, ...freshTaunts].slice(-MAX_LIVE_DANMAKU_STREAM),
+        };
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const unlockAudio = () => sfx.unlock();
@@ -76,38 +194,155 @@ export const App: React.FC = () => {
     const s = io(window.location.origin, { transports: ['websocket', 'polling'] });
     setSocket(s);
 
+    const handleConnect = () => {
+      setSocketConnected(true);
+      const currentView = viewRef.current;
+      if (isArenaView(currentView)) {
+        s.emit('watch:arena', currentView);
+      } else {
+        s.emit('watch:lobby');
+      }
+    };
+
+    const handleDisconnect = () => {
+      setSocketConnected(false);
+      seededCommentaryGamesRef.current.clear();
+    };
+
+    s.on('connect', handleConnect);
+    s.on('disconnect', handleDisconnect);
+
     s.on('overview:init', (payload: { arenas: ArenaSnapshot[]; stats: GlobalStats }) => {
       const next: Record<string, ArenaSnapshot> = {};
-      for (const a of payload.arenas) next[a.gameId] = a;
+      for (const a of payload.arenas) {
+        next[a.gameId] = a;
+        ingestCommentaryTaunts(a, true);
+      }
       setArenas(next);
       setStats(payload.stats);
     });
 
     s.on('lobby:arena_update', (snap: ArenaSnapshot) => {
       setArenas((prev) => ({ ...prev, [snap.gameId]: snap }));
+      ingestCommentaryTaunts(snap);
     });
 
     s.on('arena:snapshot', (snap: ArenaSnapshot) => {
       setArenas((prev) => ({ ...prev, [snap.gameId]: snap }));
+      ingestCommentaryTaunts(snap);
     });
 
     s.on('stats:update', (nextStats: GlobalStats) => {
       setStats(nextStats);
     });
 
+    s.on('danmaku:history', (payload: DanmakuHistoryPayload) => {
+      if (!payload || typeof payload.gameId !== 'string' || !Array.isArray(payload.items)) return;
+      setDanmakuHistoryByGame((prev) => ({
+        ...prev,
+        [payload.gameId]: payload.items.slice(-DANMAKU_HISTORY_LIMIT),
+      }));
+    });
+
+    s.on('danmaku:new', (msg: DanmakuMessage) => {
+      if (!msg || typeof msg.id !== 'string' || typeof msg.gameId !== 'string') return;
+      const isSelf = selfMessageIdsRef.current.has(msg.id);
+
+      setDanmakuHistoryByGame((prev) => {
+        const list = prev[msg.gameId] ?? [];
+        if (list.some((item) => item.id === msg.id)) return prev;
+        return {
+          ...prev,
+          [msg.gameId]: [...list, msg].slice(-DANMAKU_HISTORY_LIMIT),
+        };
+      });
+
+      if (viewRef.current === msg.gameId && isArenaView(msg.gameId)) {
+        const arenaGameId = msg.gameId;
+        const liveEvent: LiveDanmakuEvent = {
+          id: msg.id,
+          text: msg.text,
+          nickname: msg.nickname,
+          color: msg.color,
+          mode: msg.mode,
+          isSelf,
+          badge: isSelf ? { label: '我', tone: 'self' } : undefined,
+        };
+        setLiveDanmaku((prev) => {
+          if (viewRef.current !== arenaGameId) return prev;
+          const base = prev.gameId === arenaGameId ? prev.events : [];
+          if (base.some((item) => item.id === liveEvent.id)) return prev;
+          return {
+            gameId: arenaGameId,
+            events: [...base, liveEvent].slice(-MAX_LIVE_DANMAKU_STREAM),
+          };
+        });
+      }
+    });
+
     return () => {
       s.disconnect();
     };
-  }, []);
+  }, [ingestCommentaryTaunts]);
 
   useEffect(() => {
     if (!socket) return;
-    if (view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') {
+    if (isArenaView(view)) {
       socket.emit('watch:arena', view);
     } else {
       socket.emit('watch:lobby');
     }
   }, [socket, view]);
+
+  const handleSendDanmaku = useCallback(
+    async (payload: {
+      text: string;
+      nickname: string;
+      color: DanmakuColor;
+      mode: DanmakuMode;
+    }): Promise<DanmakuSendAck> => {
+      const currentView = viewRef.current;
+      if (!socket || !socket.connected || !isArenaView(currentView)) {
+        return { ok: false, error: '连接尚未就绪，请稍候重试' };
+      }
+
+      const cleanedText = sanitizeDanmakuText(payload.text, DANMAKU_MAX_TEXT_LENGTH);
+      if (!cleanedText) {
+        return { ok: false, error: '弹幕内容不能为空' };
+      }
+
+      return new Promise<DanmakuSendAck>((resolve) => {
+        socket.timeout(5000).emit(
+          'danmaku:send',
+          {
+            gameId: currentView,
+            text: cleanedText,
+            nickname: payload.nickname,
+            color: payload.color,
+            mode: payload.mode,
+          },
+          (err: Error | null, response?: DanmakuSendAck) => {
+            if (err || !response) {
+              resolve({ ok: false, error: '发送超时，请稍后再试' });
+              return;
+            }
+            if (!response.ok) {
+              resolve(response);
+              return;
+            }
+            if (response.message) {
+              selfMessageIdsRef.current.add(response.message.id);
+              if (selfMessageIdsRef.current.size > 100) {
+                selfMessageIdsRef.current = new Set(Array.from(selfMessageIdsRef.current).slice(-50));
+              }
+            }
+            resolve(response);
+          },
+        );
+      });
+    },
+    [socket],
+  );
 
   const arenaList = useMemo(() => {
     const order = ['gomoku', 'xiangqi', 'kof', 'tank'];
@@ -153,7 +388,7 @@ export const App: React.FC = () => {
 
       <nav className="park-nav">
         <div className="nav-tabs">
-          <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => setView('lobby')}>
+          <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => selectView('lobby')}>
             <IconLobby size={15} />
             <span>大厅</span>
           </button>
@@ -162,7 +397,7 @@ export const App: React.FC = () => {
               key={a.gameId}
               type="button"
               className={`px-tab ${view === a.gameId ? 'active' : ''}`}
-              onClick={() => setView(a.gameId as ViewMode)}
+              onClick={() => selectView(a.gameId as ViewMode)}
             >
               <GameIcon gameId={a.gameId} size={15} />
               <span>{a.shortName}</span>
@@ -171,7 +406,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`px-tab ${view === 'leaderboard' ? 'active' : ''}`}
-            onClick={() => setView('leaderboard')}
+            onClick={() => selectView('leaderboard')}
           >
             <IconTrophy size={15} />
             <span>排行</span>
@@ -222,7 +457,7 @@ export const App: React.FC = () => {
                   <div
                     key={a.gameId}
                     className={`queue-row ${activeArena?.gameId === a.gameId && view !== 'lobby' ? 'active' : ''}`}
-                    onClick={() => setView(a.gameId as ViewMode)}
+                    onClick={() => selectView(a.gameId as ViewMode)}
                   >
                     <GameIcon gameId={a.gameId} size={22} />
                     <div className="queue-row-info">
@@ -301,7 +536,7 @@ export const App: React.FC = () => {
                   <div
                     key={a.gameId}
                     className="lobby-arena-card"
-                    onClick={() => setView(a.gameId as ViewMode)}
+                    onClick={() => selectView(a.gameId as ViewMode)}
                   >
                     <div className="lobby-thumb">{renderStageCanvas(a, true)}</div>
                     <div className="lobby-info">
@@ -510,7 +745,16 @@ export const App: React.FC = () => {
               )}
 
               <div className="stage-frame">
-                {renderStageCanvas(activeArena, false)}
+                <div className="stage-canvas-wrap">
+                  {renderStageCanvas(activeArena, false)}
+                  <DanmakuOverlay
+                    gameId={activeArena.gameId}
+                    enabled={danmakuPrefs.enabled}
+                    opacity={danmakuPrefs.opacity}
+                    density={danmakuPrefs.density}
+                    stream={liveDanmaku.gameId === activeArena.gameId ? liveDanmaku.events : EMPTY_LIVE_DANMAKU}
+                  />
+                </div>
                 {activeArena.phase === 'waiting' && (
                   <div className="stage-banner-overlay">
                     <div className="stage-banner-card">
@@ -550,6 +794,15 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <DanmakuBar
+                gameId={activeArena.gameId}
+                prefs={danmakuPrefs}
+                onUpdatePrefs={handleUpdateDanmakuPrefs}
+                history={danmakuHistoryByGame[activeArena.gameId] ?? EMPTY_DANMAKU_HISTORY}
+                connected={socketConnected}
+                onSend={handleSendDanmaku}
+              />
             </>
           )}
         </section>
@@ -646,7 +899,7 @@ export const App: React.FC = () => {
           onJoined={(ticketId) => {
             setMyTicket({ gameId: joinTarget, ticketId });
             setJoinTarget(null);
-            setView(joinTarget as ViewMode);
+            selectView(joinTarget as ViewMode);
           }}
         />
       )}
