@@ -370,7 +370,7 @@ export const App: React.FC = () => {
                 </span>
                 <span style={{ fontSize: 11 }}>{stats?.totalMatches ?? 0} 局</span>
               </div>
-              <div className="px-card" style={{ overflowX: 'auto' }}>
+              <div className="px-card" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
                 <table className="lb-table">
                   <thead>
                     <tr>
@@ -489,6 +489,8 @@ export const App: React.FC = () => {
                     background: activeArena.green ? '#fcf6df' : '#f7f2df',
                     borderStyle: activeArena.green ? 'solid' : 'dashed',
                     cursor: activeArena.green ? 'default' : 'pointer',
+                    padding: '5px 9px',
+                    flexShrink: 0,
                   }}
                   onClick={() => !activeArena.green && setJoinTarget(activeArena.gameId)}
                 >
@@ -558,7 +560,7 @@ export const App: React.FC = () => {
         <aside className="px-panel">
           <div className="px-card trainer-card">
             <div className="portrait-box">
-              <PixelAvatar avatar={topPlayer?.avatar ?? 'whale'} size={46} />
+              <PixelAvatar avatar={topPlayer?.avatar ?? 'whale'} size={40} />
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -573,7 +575,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="px-card">
+          <div className="px-card heatmap-card">
             <div className="px-section-head">
               <span className="px-section-title">
                 <IconCoin size={14} />
@@ -594,7 +596,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="px-card">
+          <div className="px-card feed-card">
             <div className="px-section-head">
               <span className="px-section-title">
                 <IconTrophy size={14} />
@@ -602,7 +604,7 @@ export const App: React.FC = () => {
               </span>
             </div>
             <div className="feed-list" style={{ marginTop: 6 }}>
-              {(stats?.recentFeed ?? []).slice(0, 5).map((item) => (
+              {(stats?.recentFeed ?? []).slice(0, 8).map((item) => (
                 <div key={item.id} className="feed-item">
                   <GameIcon gameId={item.gameId} size={14} />
                   <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
