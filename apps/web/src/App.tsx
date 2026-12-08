@@ -480,7 +480,12 @@ export const App: React.FC = () => {
                   >
                     <span>
                       {activeArena.phase === 'playing' && activeArena.turnDeadline
-                        ? `R${activeArena.turn} · ${Math.ceil((activeArena.turnDeadline - nowMs) / 1000)}s`
+                        ? (() => {
+                            const rem = Math.ceil((activeArena.turnDeadline - nowMs) / 1000);
+                            return rem >= 0
+                              ? `R${activeArena.turn} · ${rem}s`
+                              : `R${activeArena.turn} · 罚时 ${Math.abs(rem)}s`;
+                          })()
                         : activeArena.phase === 'waiting'
                           ? `${seatedCount(activeArena)}/${activeArena.maxPlayers} · ${activeArena.timeControl?.turnTimeoutSec ?? 60}s`
                           : `R${activeArena.turn}`}

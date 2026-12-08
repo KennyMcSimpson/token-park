@@ -365,28 +365,46 @@ export class WsAgentDriver implements AgentDriver {
       this.pendingMatchId = matchId;
       this.pendingTurn = turn;
       this.pendingStart = Date.now();
-      this.pendingResolve = resolve;
 
-      const timer = setTimeout(() => {
-        if (this.pendingResolve === resolve) {
-          this.pendingResolve = null;
-          resolve({
-            rawAction: '',
-            thought: '',
-            taunt: '',
-            tokens: 0,
-            latencyMs: effectiveTimeout,
-            timedOut: true,
-            error: 'Timeout',
-          });
-        }
-      }, effectiveTimeout);
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
 
-      const originalResolve = resolve;
-      this.pendingResolve = (res) => {
-        clearTimeout(timer);
-        originalResolve(res);
+      const onDisconnect = () => {
+        finish({
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - this.pendingStart,
+          error: 'Socket disconnected',
+        });
       };
+
+      const finish = (res: DriverTurnResult) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.socket.off?.('disconnect', onDisconnect);
+        if (this.pendingResolve === finish) {
+          this.pendingResolve = null;
+        }
+        resolve(res);
+      };
+
+      this.pendingResolve = finish;
+      this.socket.once?.('disconnect', onDisconnect);
+
+      timer = setTimeout(() => {
+        finish({
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - this.pendingStart,
+          timedOut: true,
+          error: 'Timeout',
+        });
+      }, effectiveTimeout);
 
       this.socket.emit('agent:turn_request', req);
     });

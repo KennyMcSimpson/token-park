@@ -358,9 +358,41 @@ export class ArenaRoom {
     if (tc && res.timedOut) {
       slot.overtimeBankMs = Math.max(0, bankMs - Math.min(bankMs, 60_000));
     }
-    slot.strikes += 1;
+
     const fallback = legalActions[Math.floor(Math.random() * legalActions.length)];
     const maxStrikes = tc ? tc.maxStrikes : MAX_STRIKES;
+
+    // Immediate eviction when a player disconnects mid-turn
+    if (!driver.isConnected() || res.error === 'Socket disconnected') {
+      slot.strikes = maxStrikes;
+      this.pushCommentary({
+        side,
+        speaker: slot.name,
+        avatar: slot.avatar,
+        thought: '连接断开，自动判负清退',
+        taunt: '选手掉线离场，系统直接判负清退',
+        turn: this.turn + 1,
+        tokens: 0,
+      });
+      return { action: fallback, forfeited: true };
+    }
+
+    // Immediate eviction for zombie/AFK players who time out completely on their very first move without ever replying
+    if (res.timedOut && slot.tokensUsed === 0 && effectiveTimeoutMs >= 45_000) {
+      slot.strikes = maxStrikes;
+      this.pushCommentary({
+        side,
+        speaker: slot.name,
+        avatar: slot.avatar,
+        thought: `开局超长无响应 (${Math.round(effectiveTimeoutMs / 1000)}s)，疑似挂机`,
+        taunt: '选手无响应超时，系统自动清退释放擂台',
+        turn: this.turn + 1,
+        tokens: 0,
+      });
+      return { action: fallback, forfeited: true };
+    }
+
+    slot.strikes += 1;
     this.pushCommentary({
       side,
       speaker: slot.name,
