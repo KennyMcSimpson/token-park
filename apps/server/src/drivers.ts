@@ -128,6 +128,7 @@ export class ByokDriver implements AgentDriver {
   private apiKey: string | null;
   private systemPrompt: string;
   private alive = true;
+  private disableThinkingParam = true;
 
   constructor(cfg: ByokConfig) {
     this.id = cfg.id;
@@ -167,26 +168,44 @@ export class ByokDriver implements AgentDriver {
         ? this.baseUrl
         : `${this.baseUrl}/chat/completions`;
 
-      const resp = await fetch(endpoint, {
+      const buildBody = (withThinkingOff: boolean) =>
+        JSON.stringify({
+          model: this.model,
+          temperature: 0.4,
+          max_tokens: withThinkingOff ? 512 : 2048,
+          ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
+          messages: [
+            {
+              role: 'system',
+              content: `${this.systemPrompt}\nReply with ONE valid JSON object only. No markdown fences.`,
+            },
+            { role: 'user', content: prompt },
+          ],
+        });
+
+      let resp = await fetch(endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.apiKey}`,
         },
-        body: JSON.stringify({
-          model: this.model,
-          temperature: 0.4,
-          max_tokens: 1024,
-          messages: [
-            {
-              role: 'system',
-              content: `${this.systemPrompt}\nKeep reasoning very brief and reply with ONE valid JSON object only.`,
-            },
-            { role: 'user', content: prompt },
-          ],
-        }),
+        body: buildBody(this.disableThinkingParam),
       });
+
+      // Fallback cleanly if provider does not accept the `thinking` extension field
+      if ((resp.status === 400 || resp.status === 422) && this.disableThinkingParam) {
+        this.disableThinkingParam = false;
+        resp = await fetch(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          body: buildBody(false),
+        });
+      }
 
       if (!resp.ok) {
         return {
@@ -204,10 +223,8 @@ export class ByokDriver implements AgentDriver {
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       const rawContent = data.choices?.[0]?.message?.content ?? '';
-      const reasoningContent = data.choices?.[0]?.message?.reasoning_content ?? '';
-      // Strip <think>...</think> blocks emitted by reasoning models
-      const stripped = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-      const content = stripped || rawContent.trim() || reasoningContent.trim();
+      // Strip <think>...</think> blocks emitted by reasoning models; NEVER parse raw reasoning prose as commands
+      const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       const totalTokens =
         data.usage?.total_tokens ??
         (data.usage?.prompt_tokens ?? 0) + (data.usage?.completion_tokens ?? 0);
@@ -224,7 +241,6 @@ export class ByokDriver implements AgentDriver {
           if (parsed.thought !== undefined) thought = String(parsed.thought);
           if (parsed.taunt !== undefined) taunt = String(parsed.taunt);
         } catch {
-          // Try regex extraction on truncated JSON
           const actRe = /"action"\s*:\s*"([^"]+)"/i.exec(content);
           const thRe = /"thought"\s*:\s*"([^"]+)"/i.exec(content);
           const taRe = /"taunt"\s*:\s*"([^"]+)"/i.exec(content);
@@ -239,11 +255,11 @@ export class ByokDriver implements AgentDriver {
 
       return {
         rawAction,
-        thought: sanitizePublicText(thought || reasoningContent.slice(0, 90), 90),
+        thought: sanitizePublicText(thought, 90),
         taunt: sanitizePublicText(taunt, 50),
         tokens: totalTokens || Math.max(80, Math.round((prompt.length + content.length) / 3)),
         latencyMs: Date.now() - start,
-        error: !rawAction ? '空输出(可能思考链超长)' : undefined,
+        error: !rawAction ? '空输出(思考链超长)' : undefined,
       };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';

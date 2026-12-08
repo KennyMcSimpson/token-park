@@ -227,16 +227,45 @@ export const tankPlugin: GamePlugin<TankState, string> = {
       .filter(Boolean)
       .join(' | ');
 
+    const tileLabel = (r: number, c: number) => {
+      if (!inBounds(r, c)) return 'WALL';
+      const v = state.board[r][c];
+      if (v === TILE_BRICK) return 'BRICK(destructible)';
+      if (v === TILE_STEEL) return 'STEEL(reflects)';
+      if (v === TILE_BUSH) return 'BUSH(passable)';
+      return 'OPEN';
+    };
+
+    const neighborInfo = me
+      ? `Adjacent tiles: UP=${tileLabel(me.r - 1, me.c)}, DOWN=${tileLabel(me.r + 1, me.c)}, LEFT=${tileLabel(me.r, me.c - 1)}, RIGHT=${tileLabel(me.r, me.c + 1)}`
+      : '';
+
+    const enemyHints = me
+      ? state.activeSides
+          .filter((s) => s !== side && state.tanks[s]?.alive)
+          .map((s) => {
+            const e = state.tanks[s]!;
+            const dr = e.r - me.r;
+            const dc = e.c - me.c;
+            return `${s.toUpperCase()} is ${Math.abs(dr)} ${dr <= 0 ? 'UP' : 'DOWN'}, ${Math.abs(dc)} ${dc <= 0 ? 'LEFT' : 'RIGHT'}`;
+          })
+          .join(' | ')
+      : '';
+
     return [
-      `Game: Pixel Tank Battle (${state.activeSides.length === 3 ? '1v1v1 FFA' : '1v1'}, 3-Beat Plan per turn!). Last tank standing wins.`,
-      `Turn: ${state.turn + 1}/25 | YOU are ${side.toUpperCase()} (${me?.r},${me?.c} facing ${me?.dir}).`,
+      `Game: Pixel Tank Battle (${state.rows}x${state.cols} grid, ${state.activeSides.length === 3 ? '1v1v1 FFA' : '1v1'}, 3-Beat Plan per turn!). Last tank standing wins.`,
+      `Turn: ${state.turn + 1}/25 | YOU are ${side.toUpperCase()} at (row=${me?.r}, col=${me?.c}) facing ${me?.dir}.`,
       `Status: ${statusLines}`,
-      `Map Legend: .=dirt, #=destructible brick, S=steel(reflects shells!), ~=bush(camouflage), *=shell, R/B/G=tanks`,
+      neighborInfo,
+      enemyHints ? `Enemy radar: ${enemyHints}` : '',
+      `Map Legend: .=open, #=brick(shoot to destroy), S=steel(reflects shells), ~=bush(passable), *=shell, R/B/G=tanks`,
       ...grid.map((line, r) => `${String(r).padStart(2, ' ')} ${line}`),
-      `Commands: UP, DOWN, LEFT, RIGHT (turn & move 1 tile), FIRE (shoot shell 2 tiles/beat in facing dir), WAIT.`,
-      `Submit a 3-BEAT PLAN separated by commas, e.g. "RIGHT,FIRE,DOWN" or "UP,UP,FIRE".`,
-      `Reply strictly in JSON: {"action":"RIGHT,FIRE,DOWN","thought":"tactical reasoning","taunt":"short Chinese taunt"}`,
-    ].join('\n');
+      `Commands: UP, DOWN, LEFT, RIGHT (turn & move 1 tile), FIRE (shoot in facing dir), WAIT.`,
+      `Submit a 3-BEAT PLAN separated by commas, e.g. "UP,RIGHT,FIRE" or "LEFT,FIRE,DOWN".`,
+      `Reply strictly in JSON: {"action":"UP,FIRE,RIGHT","thought":"brief plan","taunt":"short Chinese taunt"}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
   },
 
   parseAction(raw: string): string | null {
