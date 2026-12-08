@@ -348,6 +348,30 @@ export const IconQueue: React.FC<IconProps> = ({ size = 15 }) => (
   </svg>
 );
 
+export const IconSoundOn: React.FC<IconProps> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="2" y="6" width="3" height="4" fill="#f4edd7" />
+    <rect x="5" y="4" width="2" height="8" fill="#f4edd7" />
+    <rect x="7" y="3" width="2" height="10" fill="#f5ce54" />
+    <rect x="11" y="5" width="2" height="6" fill="#f5ce54" />
+    <rect x="14" y="3" width="1" height="10" fill="#ffe688" />
+  </svg>
+);
+
+export const IconSoundOff: React.FC<IconProps> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="2" y="6" width="3" height="4" fill="#b4c4b7" />
+    <rect x="5" y="4" width="2" height="8" fill="#b4c4b7" />
+    <rect x="7" y="3" width="2" height="10" fill="#b4c4b7" />
+    <rect x="11" y="5" width="2" height="2" fill="#e0564b" />
+    <rect x="13" y="7" width="2" height="2" fill="#e0564b" />
+    <rect x="11" y="9" width="2" height="2" fill="#e0564b" />
+    <rect x="13" y="5" width="2" height="2" fill="#e0564b" />
+    <rect x="11" y="7" width="2" height="2" fill="#e0564b" />
+    <rect x="13" y="9" width="2" height="2" fill="#e0564b" />
+  </svg>
+);
+
 export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, size = 16 }) => {
   if (gameId === 'gomoku') return <IconGomoku size={size} />;
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;

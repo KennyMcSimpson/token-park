@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { KOF_ACTION_CN, type KofAction, type KofState } from '@token-park/games';
+import { sfx } from '../utils/sfx';
 
 interface Props {
   state: KofState;
@@ -240,9 +241,40 @@ export const KofCanvas: React.FC<Props> = ({ state, compact = false }) => {
 
   useEffect(() => {
     if (state?.turn !== undefined && state.turn !== animRef.current.lastTurn) {
+      const prevTurn = animRef.current.lastTurn;
       animRef.current = { lastTurn: state.turn, turnStartMs: performance.now() };
+      if (!compact && prevTurn >= 0 && state.turn > 0 && state.lastSummary) {
+        const sum = state.lastSummary;
+        const maxDmg = Math.max(sum.redDmgDealt, sum.blueDmgDealt);
+        if (sum.callout?.includes('K.O.')) {
+          sfx.kofKo();
+        } else if (sum.redAction === 'SUPER' || sum.blueAction === 'SUPER') {
+          sfx.kofSuper();
+        } else if (sum.callout === 'GUARD CRUSH!') {
+          sfx.kofGuardCrush();
+        } else if (sum.callout === 'CLASH!') {
+          sfx.kofClash();
+        } else if (sum.callout === 'THROW!') {
+          sfx.kofThrow();
+        } else if (sum.callout === 'COUNTER!') {
+          sfx.kofGuard();
+          setTimeout(() => sfx.kofLightHit(), 90);
+        } else if (sum.redAction === 'FIREBALL' || sum.blueAction === 'FIREBALL') {
+          sfx.kofFireball();
+          if (maxDmg >= 10) setTimeout(() => sfx.kofHeavyHit(), 220);
+          else if (maxDmg > 0) setTimeout(() => sfx.kofGuard(), 220);
+        } else if (maxDmg >= 20) {
+          sfx.kofHeavyHit();
+        } else if (maxDmg > 0) {
+          sfx.kofLightHit();
+        } else if (sum.redAction === 'GUARD' || sum.blueAction === 'GUARD') {
+          sfx.kofGuard();
+        } else {
+          sfx.kofDash();
+        }
+      }
     }
-  }, [state?.turn]);
+  }, [state?.turn, state?.lastSummary, compact]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

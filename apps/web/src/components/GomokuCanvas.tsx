@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { GomokuState } from '@token-park/games';
+import { sfx } from '../utils/sfx';
 
 interface Props {
   state: GomokuState;
@@ -8,7 +9,16 @@ interface Props {
 
 export const GomokuCanvas: React.FC<Props> = ({ state, compact = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastMoveCountRef = useRef<number>(state?.moveCount ?? 0);
   const pixelSize = compact ? 116 : 440;
+
+  useEffect(() => {
+    if (!compact && state && state.moveCount > lastMoveCountRef.current) {
+      if (state.winningLine) sfx.victoryFanfare();
+      else sfx.stonePlace();
+    }
+    lastMoveCountRef.current = state?.moveCount ?? 0;
+  }, [state?.moveCount, state?.winningLine, compact]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

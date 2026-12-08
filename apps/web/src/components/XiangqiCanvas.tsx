@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { XiangqiState } from '@token-park/games';
+import { sfx } from '../utils/sfx';
 
 interface Props {
   state: XiangqiState;
@@ -25,8 +26,18 @@ const PIECE_CN: Record<string, string> = {
 
 export const XiangqiCanvas: React.FC<Props> = ({ state, compact = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastMoveCountRef = useRef<number>(state?.moveCount ?? 0);
   const width = compact ? 110 : 416;
   const height = compact ? 118 : 456;
+
+  useEffect(() => {
+    if (!compact && state && state.moveCount > lastMoveCountRef.current) {
+      if (state.inCheck) sfx.chessCheck();
+      else if (state.lastMove?.captured) sfx.chessCapture();
+      else sfx.stonePlace();
+    }
+    lastMoveCountRef.current = state?.moveCount ?? 0;
+  }, [state?.moveCount, state?.inCheck, state?.lastMove?.captured, compact]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

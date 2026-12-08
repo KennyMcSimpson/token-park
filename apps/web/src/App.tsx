@@ -9,6 +9,8 @@ import {
   IconFlame,
   IconLobby,
   IconQueue,
+  IconSoundOff,
+  IconSoundOn,
   IconSword,
   IconTrophy,
   PixelAvatar,
@@ -16,6 +18,7 @@ import {
   PixelParkBanner,
   PixelSignboard,
 } from './components/PixelArt';
+import { sfx } from './utils/sfx';
 import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
@@ -57,6 +60,13 @@ export const App: React.FC = () => {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [joinTarget, setJoinTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
+  const [soundOn, setSoundOn] = useState(true);
+
+  useEffect(() => {
+    const unlockAudio = () => sfx.unlock();
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    return () => window.removeEventListener('pointerdown', unlockAudio);
+  }, []);
 
   useEffect(() => {
     const s = io(window.location.origin, { transports: ['websocket', 'polling'] });
@@ -162,6 +172,21 @@ export const App: React.FC = () => {
         </div>
 
         <div className="nav-meta">
+          <button
+            type="button"
+            className="px-stat-pill"
+            style={{ cursor: 'pointer' }}
+            title={soundOn ? '关闭音效' : '开启音效'}
+            aria-label={soundOn ? '关闭音效' : '开启音效'}
+            onClick={() => {
+              const next = !soundOn;
+              setSoundOn(next);
+              sfx.setEnabled(next);
+              if (next) sfx.kofGuard();
+            }}
+          >
+            {soundOn ? <IconSoundOn size={14} /> : <IconSoundOff size={14} />}
+          </button>
           <div className="px-stat-pill gold">
             <IconCoin size={14} />
             <span>{formatTokens(stats?.totalTokens ?? 0)}</span>
