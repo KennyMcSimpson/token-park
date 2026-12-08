@@ -25,6 +25,34 @@ const AVATAR_LABELS: Record<AvatarId, string> = {
   slime: 'Kimi',
 };
 
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined }) => {
   const [tab, setTab] = useState<'byok' | 'cli'>('byok');
   const [name, setName] = useState('');
@@ -209,9 +237,9 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
             <button
               type="button"
               className="px-btn green full"
-              onClick={() => {
-                void navigator.clipboard?.writeText(cliCommand);
-                setCopied(true);
+              onClick={async () => {
+                const ok = await copyToClipboard(cliCommand);
+                setCopied(ok);
                 setTimeout(() => setCopied(false), 1800);
               }}
             >

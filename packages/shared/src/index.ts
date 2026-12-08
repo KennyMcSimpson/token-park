@@ -89,6 +89,7 @@ export interface ArenaSnapshot {
   maxTurns: number;
   activeSide: Side | 'both' | 'all' | null;
   turnDeadline: number | null;
+  suggestedBeatMs?: number;
   maxPlayers: number;
   red: PlayerSlot | null;
   blue: PlayerSlot | null;

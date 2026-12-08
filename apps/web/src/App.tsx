@@ -49,10 +49,10 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
     return <XiangqiCanvas state={arena.boardState as XiangqiState} compact={compact} />;
   }
   if (arena.gameId === 'kof') {
-    return <KofCanvas state={arena.boardState as KofState} compact={compact} />;
+    return <KofCanvas state={arena.boardState as KofState} compact={compact} beatMs={arena.suggestedBeatMs} />;
   }
   if (arena.gameId === 'tank') {
-    return <TankCanvas state={arena.boardState as TankState} compact={compact} />;
+    return <TankCanvas state={arena.boardState as TankState} compact={compact} beatMs={arena.suggestedBeatMs} />;
   }
   return null;
 }

@@ -46,6 +46,7 @@ export class ArenaRoom {
   private spectatorCount = 0;
   private running = false;
   private wakeWaiter: (() => void) | null = null;
+  private rollingTurnMs = 3600;
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -204,6 +205,7 @@ export class ArenaRoom {
       maxTurns: this.plugin.maxTurns,
       activeSide: this.phase === 'playing' ? this.plugin.getActiveSide(this.boardState) : null,
       turnDeadline: this.turnDeadline,
+      suggestedBeatMs: Math.round(Math.max(1050, Math.min(2200, this.rollingTurnMs / 3))),
       maxPlayers: this.maxPlayers,
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
@@ -368,6 +370,7 @@ export class ArenaRoom {
         this.emitSnapshot();
 
         if (active === 'both' || active === 'all') {
+          const turnStart = Date.now();
           const turnSides = active === 'both' ? activeSides.slice(0, 2) : activeSides;
           const results = await Promise.all(
             turnSides.map(async (s) => {
@@ -380,6 +383,8 @@ export class ArenaRoom {
               return { side: s, ...r };
             }),
           );
+          const turnElapsed = Date.now() - turnStart;
+          this.rollingTurnMs = Math.round(this.rollingTurnMs * 0.65 + Math.min(9000, Math.max(2400, turnElapsed)) * 0.35);
 
           if (!this.running) break;
 

@@ -5,6 +5,7 @@ import { sfx } from '../utils/sfx';
 interface Props {
   state: KofState;
   compact?: boolean;
+  beatMs?: number;
 }
 
 const BEAT_MS = 740;
@@ -222,17 +223,43 @@ function drawKof97Portrait(
   ctx.stroke();
 }
 
-export const KofCanvas: React.FC<Props> = ({ state, compact = false }) => {
+export const KofCanvas: React.FC<Props> = ({ state, compact = false, beatMs = 1200 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const animRef = useRef({ lastTurn: -1, turnStartMs: 0, lastSoundBeat: -1 });
+  const queueRef = useRef<{
+    lastTurn: number;
+    queue: KofBeatFrame[];
+    current: KofBeatFrame | null;
+    beatStartMs: number;
+    beatDurationMs: number;
+  }>({
+    lastTurn: -1,
+    queue: [],
+    current: null,
+    beatStartMs: 0,
+    beatDurationMs: BEAT_MS,
+  });
   const width = compact ? 152 : 560;
   const height = compact ? 114 : 368;
 
   useEffect(() => {
-    if (state?.turn !== undefined && state.turn !== animRef.current.lastTurn) {
-      animRef.current = { lastTurn: state.turn, turnStartMs: performance.now(), lastSoundBeat: -1 };
+    const q = queueRef.current;
+    if (!state) return;
+    if (state.turn === 0 || state.turn < q.lastTurn) {
+      q.lastTurn = state.turn;
+      q.queue = [];
+      q.current = null;
+      q.beatStartMs = performance.now();
+      return;
     }
-  }, [state?.turn]);
+    if (state.turn > q.lastTurn) {
+      q.lastTurn = state.turn;
+      if (!compact && state.lastBeats && state.lastBeats.length > 0) {
+        q.queue.push(...state.lastBeats);
+        // Prevent unbounded backlog if agents are super fast
+        if (q.queue.length > 6) q.queue = q.queue.slice(-3);
+      }
+    }
+  }, [state?.turn, state?.lastBeats, compact]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -245,23 +272,34 @@ export const KofCanvas: React.FC<Props> = ({ state, compact = false }) => {
 
     const render = (now: number) => {
       const timeSec = now / 1000;
-      const beats = state.lastBeats ?? [];
-      const elapsed = now - animRef.current.turnStartMs;
+      const q = queueRef.current;
 
-      let beatIdx = beats.length - 1;
+      let activeBeat: KofBeatFrame | null = null;
       let beatProgress = 1;
-      if (beats.length > 0 && !compact) {
-        const rawIdx = Math.floor(elapsed / BEAT_MS);
-        beatIdx = Math.min(beats.length - 1, Math.max(0, rawIdx));
-        beatProgress = Math.min(1, Math.max(0, (elapsed - beatIdx * BEAT_MS) / BEAT_MS));
 
-        if (beatIdx !== animRef.current.lastSoundBeat && state.turn > 0) {
-          animRef.current.lastSoundBeat = beatIdx;
-          triggerBeatSfx(beats[beatIdx]);
+      if (!compact) {
+        if (!q.current && q.queue.length > 0) {
+          q.current = q.queue.shift()!;
+          q.beatStartMs = now;
+          q.beatDurationMs = q.queue.length >= 3 ? Math.round(beatMs * 0.68) : beatMs;
+          triggerBeatSfx(q.current);
+        }
+
+        if (q.current) {
+          const elapsed = now - q.beatStartMs;
+          if (elapsed >= q.beatDurationMs && q.queue.length > 0) {
+            q.current = q.queue.shift()!;
+            q.beatStartMs = now;
+            q.beatDurationMs = q.queue.length >= 3 ? Math.round(beatMs * 0.68) : beatMs;
+            triggerBeatSfx(q.current);
+          }
+          activeBeat = q.current;
+          beatProgress = Math.min(1, Math.max(0, (now - q.beatStartMs) / Math.max(400, q.beatDurationMs)));
         }
       }
 
-      const activeBeat = beats[beatIdx] ?? null;
+      const beatIdx = activeBeat ? activeBeat.beatIndex : Math.max(0, (state.lastBeats?.length ?? 1) - 1);
+      const beats = state.lastBeats ?? [];
       const curRed = activeBeat ? activeBeat.red : state.red;
       const curBlue = activeBeat ? activeBeat.blue : state.blue;
       const redAct = activeBeat ? activeBeat.redAction : state.red.lastAction;
@@ -644,7 +682,7 @@ export const KofCanvas: React.FC<Props> = ({ state, compact = false }) => {
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [state, compact, width, height]);
+  }, [state, compact, width, height, beatMs]);
 
   return (
     <canvas
