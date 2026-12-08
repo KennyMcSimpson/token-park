@@ -19,7 +19,6 @@ interface QueuedDriver {
   joinedAt: number;
 }
 
-const MAX_STREAK = 3;
 const MAX_STRIKES = 3;
 const SETTLE_MS = 4500;
 const ALL_SIDES: Side[] = ['red', 'blue', 'green'];
@@ -663,7 +662,7 @@ export class ArenaRoom {
       for (const s of activeSides) {
         const drv = this.drivers[s];
         const slot = this.slots[s];
-        const keep = Boolean(drv?.isConnected() && slot && slot.streak > 0 && slot.streak < MAX_STREAK);
+        const keep = Boolean(drv?.isConnected() && slot && slot.streak > 0);
         if (!keep) {
           this.clearSide(s);
         }
