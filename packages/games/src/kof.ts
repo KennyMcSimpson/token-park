@@ -79,7 +79,7 @@ export const kofPlugin: GamePlugin<KofState, KofAction> = {
   shortName: '简化拳皇',
   turnMode: 'simultaneous',
   maxTurns: 30,
-  turnTimeoutMs: 15000,
+  turnTimeoutMs: 25000,
   demoStepDelayMs: 1800,
 
   initState(): KofState {

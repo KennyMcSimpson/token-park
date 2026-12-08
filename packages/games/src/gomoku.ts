@@ -112,7 +112,7 @@ export const gomokuPlugin: GamePlugin<GomokuState, string> = {
   shortName: '五子棋',
   turnMode: 'alternating',
   maxTurns: 180,
-  turnTimeoutMs: 15000,
+  turnTimeoutMs: 25000,
   demoStepDelayMs: 1200,
 
   initState(): GomokuState {

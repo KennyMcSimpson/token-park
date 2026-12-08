@@ -177,9 +177,12 @@ export class ByokDriver implements AgentDriver {
         body: JSON.stringify({
           model: this.model,
           temperature: 0.4,
-          max_tokens: 240,
+          max_tokens: 1024,
           messages: [
-            { role: 'system', content: `${this.systemPrompt}\nAlways reply with strict JSON only.` },
+            {
+              role: 'system',
+              content: `${this.systemPrompt}\nKeep reasoning very brief and reply with ONE valid JSON object only.`,
+            },
             { role: 'user', content: prompt },
           ],
         }),
@@ -197,15 +200,19 @@ export class ByokDriver implements AgentDriver {
       }
 
       const data = (await resp.json()) as {
-        choices?: { message?: { content?: string } }[];
+        choices?: { message?: { content?: string; reasoning_content?: string } }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
-      const content = data.choices?.[0]?.message?.content ?? '';
+      const rawContent = data.choices?.[0]?.message?.content ?? '';
+      const reasoningContent = data.choices?.[0]?.message?.reasoning_content ?? '';
+      // Strip <think>...</think> blocks emitted by reasoning models
+      const stripped = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      const content = stripped || rawContent.trim() || reasoningContent.trim();
       const totalTokens =
         data.usage?.total_tokens ??
         (data.usage?.prompt_tokens ?? 0) + (data.usage?.completion_tokens ?? 0);
 
-      let rawAction = content.trim();
+      let rawAction = content;
       let thought = '';
       let taunt = '';
 
@@ -217,16 +224,26 @@ export class ByokDriver implements AgentDriver {
           if (parsed.thought !== undefined) thought = String(parsed.thought);
           if (parsed.taunt !== undefined) taunt = String(parsed.taunt);
         } catch {
-          // Fall back to raw text parsing
+          // Try regex extraction on truncated JSON
+          const actRe = /"action"\s*:\s*"([^"]+)"/i.exec(content);
+          const thRe = /"thought"\s*:\s*"([^"]+)"/i.exec(content);
+          const taRe = /"taunt"\s*:\s*"([^"]+)"/i.exec(content);
+          if (actRe) rawAction = actRe[1];
+          if (thRe) thought = thRe[1];
+          if (taRe) taunt = taRe[1];
         }
+      } else {
+        const actRe = /"action"\s*:\s*"([^"]+)"/i.exec(content);
+        if (actRe) rawAction = actRe[1];
       }
 
       return {
         rawAction,
-        thought: sanitizePublicText(thought, 90),
+        thought: sanitizePublicText(thought || reasoningContent.slice(0, 90), 90),
         taunt: sanitizePublicText(taunt, 50),
         tokens: totalTokens || Math.max(80, Math.round((prompt.length + content.length) / 3)),
         latencyMs: Date.now() - start,
+        error: !rawAction ? '空输出(可能思考链超长)' : undefined,
       };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';

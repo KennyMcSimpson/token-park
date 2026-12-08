@@ -311,7 +311,7 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
   shortName: '中国象棋',
   turnMode: 'alternating',
   maxTurns: 140,
-  turnTimeoutMs: 15000,
+  turnTimeoutMs: 25000,
   demoStepDelayMs: 1300,
 
   initState(): XiangqiState {

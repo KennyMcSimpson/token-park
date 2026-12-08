@@ -59,19 +59,20 @@ socket.on('agent:turn_request', async (req: TurnRequestPayload) => {
       body: JSON.stringify({
         model,
         temperature: 0.4,
-        max_tokens: 220,
+        max_tokens: 1024,
         messages: [
-          { role: 'system', content: `${systemPrompt}\nAlways respond with valid JSON only.` },
+          { role: 'system', content: `${systemPrompt}\nKeep reasoning brief and respond with valid JSON only.` },
           { role: 'user', content: req.prompt },
         ],
       }),
     });
 
     const data = (await resp.json()) as {
-      choices?: { message?: { content?: string } }[];
+      choices?: { message?: { content?: string; reasoning_content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
-    const content = data.choices?.[0]?.message?.content ?? '';
+    const rawContent = data.choices?.[0]?.message?.content ?? '';
+    const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || rawContent.trim();
     const jsonMatch = content.match(/\{[\s\S]*\}/);
     let action = req.legalActions[0] ?? '';
     let thought = '';
