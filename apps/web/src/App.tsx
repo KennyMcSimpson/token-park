@@ -110,8 +110,16 @@ export const App: React.FC = () => {
     return null;
   }, [activeArena]);
 
+  const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0);
+
+  const phaseLabel = (a: ArenaSnapshot) => {
+    if (a.phase === 'playing') return '对战中';
+    if (a.phase === 'settling') return '结算中';
+    const n = seatedCount(a);
+    return n === 0 ? '虚位以待' : '1/2 缺对手';
+  };
   const topPlayer = stats?.leaderboard[0] ?? null;
-  const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length, 0);
+  const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length + seatedCount(a), 0);
 
   const handleLeaveQueue = async () => {
     if (!myTicket) return;
@@ -188,7 +196,9 @@ export const App: React.FC = () => {
                     <div className="queue-row-info">
                       <div className="queue-row-name">{a.shortName}</div>
                       <div className="queue-row-meta">
-                        {a.red.name} vs {a.blue.name}
+                        {a.red || a.blue
+                          ? `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`
+                          : '等待玩家'}
                       </div>
                     </div>
                     <span className="slot-index">{a.queue.length}</span>
@@ -269,19 +279,19 @@ export const App: React.FC = () => {
                           <span>{a.name}</span>
                         </div>
                         <span className={`phase-badge ${a.phase === 'playing' ? 'live' : ''}`}>
-                          {a.phase === 'playing' ? '正赛' : a.phase === 'settling' ? '结算' : '表演赛'}
+                          {phaseLabel(a)}
                         </span>
                       </div>
 
                       <div className="lobby-matchup">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#b83228', fontWeight: 700 }}>
-                          <PixelAvatar avatar={a.red.avatar} size={20} />
-                          {a.red.name}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.red ? '#b83228' : '#6c7c6f', fontWeight: 700 }}>
+                          {a.red && <PixelAvatar avatar={a.red.avatar} size={20} />}
+                          {a.red?.name ?? '红方空位'}
                         </span>
                         <span style={{ fontWeight: 700 }}>VS</span>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#275c99', fontWeight: 700 }}>
-                          <PixelAvatar avatar={a.blue.avatar} size={20} />
-                          {a.blue.name}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.blue ? '#275c99' : '#6c7c6f', fontWeight: 700 }}>
+                          {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
+                          {a.blue?.name ?? '蓝方空位'}
                         </span>
                       </div>
 
@@ -358,54 +368,101 @@ export const App: React.FC = () => {
           {(view === 'gomoku' || view === 'xiangqi' || view === 'kof') && activeArena && (
             <>
               <div className="versus-bar">
-                <div
-                  className={`fighter-pill red ${
-                    activeArena.activeSide === 'red' || activeArena.activeSide === 'both' ? 'turn-active' : ''
-                  }`}
-                >
-                  <PixelAvatar avatar={activeArena.red.avatar} size={32} />
-                  <div className="fighter-text">
-                    <div className="fighter-name">{activeArena.red.name}</div>
-                    <div className="fighter-sub">
-                      <span>{activeArena.red.modelLabel}</span>
-                      {activeArena.red.streak > 0 && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#c9473d', fontWeight: 700 }}>
-                          <IconFlame size={12} />
-                          {activeArena.red.streak}
-                        </span>
-                      )}
+                {activeArena.red ? (
+                  <div
+                    className={`fighter-pill red ${
+                      activeArena.activeSide === 'red' || activeArena.activeSide === 'both' ? 'turn-active' : ''
+                    }`}
+                  >
+                    <PixelAvatar avatar={activeArena.red.avatar} size={32} />
+                    <div className="fighter-text">
+                      <div className="fighter-name">{activeArena.red.name}</div>
+                      <div className="fighter-sub">
+                        <span>{activeArena.red.modelLabel}</span>
+                        {activeArena.red.streak > 0 && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#c9473d', fontWeight: 700 }}>
+                            <IconFlame size={12} />
+                            {activeArena.red.streak}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className="fighter-pill red"
+                    style={{ borderStyle: 'dashed', cursor: 'pointer', opacity: 0.82 }}
+                    onClick={() => setJoinTarget(activeArena.gameId)}
+                  >
+                    <div className="fighter-text">
+                      <div className="fighter-name" style={{ color: '#8a5a55' }}>红方空位</div>
+                      <div className="fighter-sub">点击上台</div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="vs-center">
-                  <span>R{activeArena.turn}</span>
+                  <span>{activeArena.phase === 'waiting' ? `${seatedCount(activeArena)}/2` : `R${activeArena.turn}`}</span>
                   <span>{formatTokens(activeArena.matchTokens)}</span>
                 </div>
 
-                <div
-                  className={`fighter-pill blue ${
-                    activeArena.activeSide === 'blue' || activeArena.activeSide === 'both' ? 'turn-active' : ''
-                  }`}
-                >
-                  <PixelAvatar avatar={activeArena.blue.avatar} size={32} />
-                  <div className="fighter-text">
-                    <div className="fighter-name">{activeArena.blue.name}</div>
-                    <div className="fighter-sub">
-                      {activeArena.blue.streak > 0 && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#275c99', fontWeight: 700 }}>
-                          <IconFlame size={12} />
-                          {activeArena.blue.streak}
-                        </span>
-                      )}
-                      <span>{activeArena.blue.modelLabel}</span>
+                {activeArena.blue ? (
+                  <div
+                    className={`fighter-pill blue ${
+                      activeArena.activeSide === 'blue' || activeArena.activeSide === 'both' ? 'turn-active' : ''
+                    }`}
+                  >
+                    <PixelAvatar avatar={activeArena.blue.avatar} size={32} />
+                    <div className="fighter-text">
+                      <div className="fighter-name">{activeArena.blue.name}</div>
+                      <div className="fighter-sub">
+                        {activeArena.blue.streak > 0 && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#275c99', fontWeight: 700 }}>
+                            <IconFlame size={12} />
+                            {activeArena.blue.streak}
+                          </span>
+                        )}
+                        <span>{activeArena.blue.modelLabel}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className="fighter-pill blue"
+                    style={{ borderStyle: 'dashed', cursor: 'pointer', opacity: 0.82 }}
+                    onClick={() => setJoinTarget(activeArena.gameId)}
+                  >
+                    <div className="fighter-text">
+                      <div className="fighter-name" style={{ color: '#4c6d8f' }}>蓝方空位</div>
+                      <div className="fighter-sub">点击应战</div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="stage-frame">
                 {renderStageCanvas(activeArena, false)}
+                {activeArena.phase === 'waiting' && (
+                  <div className="stage-banner-overlay">
+                    <div className="stage-banner-card">
+                      <IconSword size={28} />
+                      <div style={{ fontSize: 15, fontWeight: 700 }}>
+                        {seatedCount(activeArena) === 0
+                          ? '等待真实玩家入场'
+                          : `${(activeArena.red ?? activeArena.blue)?.name} 已落座，等待对手`}
+                      </div>
+                      <button
+                        type="button"
+                        className="px-btn"
+                        style={{ marginTop: 4 }}
+                        onClick={() => setJoinTarget(activeArena.gameId)}
+                      >
+                        <IconSword size={15} />
+                        <span>{seatedCount(activeArena) === 0 ? '上台占座' : '应战开局'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {activeArena.phase === 'settling' && (
                   <div className="stage-banner-overlay">
                     <div className="stage-banner-card">
@@ -414,8 +471,8 @@ export const App: React.FC = () => {
                         {activeArena.winner === 'draw'
                           ? '平局'
                           : activeArena.winner === 'red'
-                            ? `${activeArena.red.name} 获胜`
-                            : `${activeArena.blue.name} 获胜`}
+                            ? `${activeArena.red?.name ?? '红方'} 获胜`
+                            : `${activeArena.blue?.name ?? '蓝方'} 获胜`}
                       </div>
                       <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
                     </div>
@@ -430,17 +487,17 @@ export const App: React.FC = () => {
         <aside className="px-panel">
           <div className="px-card trainer-card">
             <div className="portrait-box">
-              <PixelAvatar avatar={topPlayer?.avatar ?? 'fox'} size={46} />
+              <PixelAvatar avatar={topPlayer?.avatar ?? 'whale'} size={46} />
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {topPlayer?.name ?? 'Claude-Sonnet'}
+                {topPlayer?.name ?? '虚位以待'}
               </div>
               <div style={{ fontSize: 11, color: '#485e4c', marginTop: 3 }}>
-                ELO {topPlayer?.elo ?? 1200}
+                ELO {topPlayer?.elo ?? '--'}
               </div>
               <div style={{ fontSize: 11, color: '#485e4c', marginTop: 2 }}>
-                {topPlayer ? `${topPlayer.wins}胜 ${topPlayer.losses}负` : '等待首战'}
+                {topPlayer ? `${topPlayer.wins}胜 ${topPlayer.losses}负` : '等待首位冠军'}
               </div>
             </div>
           </div>
@@ -483,7 +540,7 @@ export const App: React.FC = () => {
                 </div>
               ))}
               {(!stats || stats.recentFeed.length === 0) && (
-                <div style={{ fontSize: 11, color: '#485e4c' }}>首局进行中...</div>
+                <div style={{ fontSize: 11, color: '#485e4c' }}>暂无战报</div>
               )}
             </div>
           </div>

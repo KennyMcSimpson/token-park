@@ -2,7 +2,7 @@ export type Side = 'red' | 'blue';
 export type AvatarId = 'whale' | 'fox' | 'bot' | 'star' | 'bean' | 'slime';
 export type DriverType = 'bot' | 'byok' | 'ws';
 export type TurnMode = 'alternating' | 'simultaneous';
-export type ArenaPhase = 'idle_demo' | 'matching' | 'playing' | 'settling';
+export type ArenaPhase = 'waiting' | 'idle_demo' | 'matching' | 'playing' | 'settling';
 
 export interface GameEvent {
   type: string;
@@ -87,8 +87,8 @@ export interface ArenaSnapshot {
   maxTurns: number;
   activeSide: Side | 'both' | null;
   turnDeadline: number | null;
-  red: PlayerSlot;
-  blue: PlayerSlot;
+  red: PlayerSlot | null;
+  blue: PlayerSlot | null;
   queue: QueueEntry[];
   spectatorCount: number;
   matchTokens: number;

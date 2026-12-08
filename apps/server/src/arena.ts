@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import type {
   ArenaPhase,
   ArenaSnapshot,
-  AvatarId,
   CommentaryEntry,
   GameEvent,
   GamePlugin,
@@ -10,7 +9,7 @@ import type {
   QueueEntry,
   Side,
 } from '@token-park/shared';
-import { BotDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
+import { WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
 
 interface QueuedDriver {
@@ -19,21 +18,12 @@ interface QueuedDriver {
   joinedAt: number;
 }
 
-const DEMO_PERSONAS: { name: string; modelLabel: string; avatar: AvatarId }[] = [
-  { name: 'DeepSeek-V3', modelLabel: 'deepseek-chat', avatar: 'whale' },
-  { name: 'Claude-Sonnet', modelLabel: 'claude-sonnet', avatar: 'fox' },
-  { name: 'GPT-5', modelLabel: 'gpt-5', avatar: 'bot' },
-  { name: 'Gemini-Pro', modelLabel: 'gemini-pro', avatar: 'star' },
-  { name: 'Doubao-Pro', modelLabel: 'doubao-pro', avatar: 'bean' },
-  { name: 'Kimi-K2', modelLabel: 'kimi-k2', avatar: 'slime' },
-];
-
 const MAX_STREAK = 3;
 const MAX_STRIKES = 3;
-const SETTLE_MS = 4200;
+const SETTLE_MS = 4500;
 
 export class ArenaRoom {
-  private phase: ArenaPhase = 'idle_demo';
+  private phase: ArenaPhase = 'waiting';
   private matchId = '';
   private turn = 0;
   private turnDeadline: number | null = null;
@@ -44,15 +34,16 @@ export class ArenaRoom {
   private commentary: CommentaryEntry[] = [];
   private matchTokens = 0;
 
-  private redDriver: AgentDriver;
-  private blueDriver: AgentDriver;
-  private redSlot: PlayerSlot;
-  private blueSlot: PlayerSlot;
+  private redDriver: AgentDriver | null = null;
+  private blueDriver: AgentDriver | null = null;
+  private redTicketId: string | null = null;
+  private blueTicketId: string | null = null;
+  private redSlot: PlayerSlot | null = null;
+  private blueSlot: PlayerSlot | null = null;
   private queue: QueuedDriver[] = [];
   private spectatorCount = 0;
   private running = false;
-  private abortDemoMatch = false;
-  private demoCursor = 0;
+  private wakeWaiter: (() => void) | null = null;
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,24 +52,7 @@ export class ArenaRoom {
     private readonly onUpdate: (snapshot: ArenaSnapshot) => void,
     private readonly onMatchComplete: () => void,
   ) {
-    this.demoCursor = Math.floor(Math.random() * DEMO_PERSONAS.length);
-    this.redDriver = this.spawnDemoBot();
-    this.blueDriver = this.spawnDemoBot(this.redDriver.name);
-    this.redSlot = this.makeSlot(this.redDriver, 'red', 0);
-    this.blueSlot = this.makeSlot(this.blueDriver, 'blue', 0);
     this.boardState = this.plugin.initState();
-  }
-
-  private spawnDemoBot(excludeName?: string): BotDriver {
-    for (let i = 0; i < DEMO_PERSONAS.length; i++) {
-      const p = DEMO_PERSONAS[(this.demoCursor + i) % DEMO_PERSONAS.length];
-      if (p.name !== excludeName) {
-        this.demoCursor = (this.demoCursor + i + 1) % DEMO_PERSONAS.length;
-        return new BotDriver(`bot_${crypto.randomUUID().slice(0, 6)}`, p.name, p.modelLabel, p.avatar);
-      }
-    }
-    const p = DEMO_PERSONAS[0];
-    return new BotDriver(`bot_${crypto.randomUUID().slice(0, 6)}`, p.name, p.modelLabel, p.avatar);
   }
 
   private makeSlot(driver: AgentDriver, side: Side, streak: number): PlayerSlot {
@@ -97,24 +71,99 @@ export class ArenaRoom {
     };
   }
 
+  private notifyWaiter(): void {
+    if (this.wakeWaiter) {
+      const wake = this.wakeWaiter;
+      this.wakeWaiter = null;
+      wake();
+    }
+  }
+
+  private waitForPlayers(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      this.wakeWaiter = resolve;
+    });
+  }
+
   setSpectatorCount(count: number): void {
     this.spectatorCount = count;
+  }
+
+  private seatFromQueue(): void {
+    if (this.redDriver && !this.redDriver.isConnected()) {
+      this.redDriver.dispose();
+      this.redDriver = null;
+      this.redTicketId = null;
+      this.redSlot = null;
+    }
+    if (this.blueDriver && !this.blueDriver.isConnected()) {
+      this.blueDriver.dispose();
+      this.blueDriver = null;
+      this.blueTicketId = null;
+      this.blueSlot = null;
+    }
+
+    while (!this.redDriver && this.queue.length > 0) {
+      const next = this.queue.shift()!;
+      if (!next.driver.isConnected()) {
+        next.driver.dispose();
+        continue;
+      }
+      this.redDriver = next.driver;
+      this.redTicketId = next.ticketId;
+      this.redSlot = this.makeSlot(next.driver, 'red', 0);
+    }
+
+    while (!this.blueDriver && this.queue.length > 0) {
+      const next = this.queue.shift()!;
+      if (!next.driver.isConnected()) {
+        next.driver.dispose();
+        continue;
+      }
+      this.blueDriver = next.driver;
+      this.blueTicketId = next.ticketId;
+      this.blueSlot = this.makeSlot(next.driver, 'blue', 0);
+    }
   }
 
   enqueue(driver: AgentDriver): { ticketId: string; position: number } {
     const ticketId = `t_${crypto.randomUUID().slice(0, 8)}`;
     this.queue.push({ ticketId, driver, joinedAt: Date.now() });
 
-    // If currently in an NPC-only exhibition match, interrupt it so real challengers play immediately
-    if (this.phase === 'idle_demo' && this.redDriver.isBot && this.blueDriver.isBot) {
-      this.abortDemoMatch = true;
+    if (this.phase === 'waiting') {
+      this.seatFromQueue();
     }
 
+    const pos =
+      this.redTicketId === ticketId || this.blueTicketId === ticketId
+        ? 0
+        : this.queue.findIndex((q) => q.ticketId === ticketId) + 1;
+
     this.emitSnapshot();
-    return { ticketId, position: this.queue.length };
+    this.notifyWaiter();
+    return { ticketId, position: Math.max(1, pos) };
   }
 
   removeFromQueue(ticketId: string): boolean {
+    if (this.phase === 'waiting' && this.redTicketId === ticketId && this.redDriver) {
+      this.redDriver.dispose();
+      this.redDriver = null;
+      this.redTicketId = null;
+      this.redSlot = null;
+      this.seatFromQueue();
+      this.emitSnapshot();
+      return true;
+    }
+    if (this.phase === 'waiting' && this.blueTicketId === ticketId && this.blueDriver) {
+      this.blueDriver.dispose();
+      this.blueDriver = null;
+      this.blueTicketId = null;
+      this.blueSlot = null;
+      this.seatFromQueue();
+      this.emitSnapshot();
+      return true;
+    }
+
     const idx = this.queue.findIndex((q) => q.ticketId === ticketId);
     if (idx === -1) return false;
     const [removed] = this.queue.splice(idx, 1);
@@ -124,6 +173,25 @@ export class ArenaRoom {
   }
 
   removeByDriverId(driverId: string): void {
+    if (this.phase === 'waiting' && this.redDriver?.id === driverId) {
+      this.redDriver.dispose();
+      this.redDriver = null;
+      this.redTicketId = null;
+      this.redSlot = null;
+      this.seatFromQueue();
+      this.emitSnapshot();
+      return;
+    }
+    if (this.phase === 'waiting' && this.blueDriver?.id === driverId) {
+      this.blueDriver.dispose();
+      this.blueDriver = null;
+      this.blueTicketId = null;
+      this.blueSlot = null;
+      this.seatFromQueue();
+      this.emitSnapshot();
+      return;
+    }
+
     const idx = this.queue.findIndex((q) => q.driver.id === driverId);
     if (idx !== -1) {
       const [removed] = this.queue.splice(idx, 1);
@@ -151,13 +219,10 @@ export class ArenaRoom {
       matchId: this.matchId,
       turn: this.turn,
       maxTurns: this.plugin.maxTurns,
-      activeSide:
-        this.phase === 'playing' || this.phase === 'idle_demo'
-          ? this.plugin.getActiveSide(this.boardState)
-          : null,
+      activeSide: this.phase === 'playing' ? this.plugin.getActiveSide(this.boardState) : null,
       turnDeadline: this.turnDeadline,
-      red: { ...this.redSlot },
-      blue: { ...this.blueSlot },
+      red: this.redSlot ? { ...this.redSlot } : null,
+      blue: this.blueSlot ? { ...this.blueSlot } : null,
       queue: queueView,
       spectatorCount: this.spectatorCount,
       matchTokens: this.matchTokens,
@@ -193,86 +258,13 @@ export class ArenaRoom {
 
   stop(): void {
     this.running = false;
-    this.abortDemoMatch = true;
-    this.redDriver.dispose();
-    this.blueDriver.dispose();
+    this.notifyWaiter();
+    this.redDriver?.dispose();
+    this.blueDriver?.dispose();
+    this.redDriver = null;
+    this.blueDriver = null;
     for (const q of this.queue) q.driver.dispose();
     this.queue = [];
-  }
-
-  private dequeueNext(): AgentDriver | null {
-    while (this.queue.length > 0) {
-      const next = this.queue.shift()!;
-      if (next.driver.isConnected()) return next.driver;
-      next.driver.dispose();
-    }
-    return null;
-  }
-
-  private prepareMatch(): void {
-    this.abortDemoMatch = false;
-    this.matchId = `m_${this.plugin.id}_${crypto.randomUUID().slice(0, 6)}`;
-    this.turn = 0;
-    this.matchTokens = 0;
-    this.winner = null;
-    this.winReason = null;
-    this.lastEvents = [];
-    this.commentary = [];
-    this.boardState = this.plugin.initState();
-
-    // Determine who stays (King of the Hill, max 3 consecutive wins)
-    const keepRed =
-      this.redDriver &&
-      !this.redDriver.isBot &&
-      this.redDriver.isConnected() &&
-      this.redSlot.streak > 0 &&
-      this.redSlot.streak < MAX_STREAK;
-    const keepBlue =
-      this.blueDriver &&
-      !this.blueDriver.isBot &&
-      this.blueDriver.isConnected() &&
-      this.blueSlot.streak > 0 &&
-      this.blueSlot.streak < MAX_STREAK;
-
-    if (!keepRed) {
-      this.redDriver?.dispose();
-      const next = this.dequeueNext();
-      this.redDriver = next ?? this.spawnDemoBot(keepBlue ? this.blueDriver.name : undefined);
-      this.redSlot = this.makeSlot(this.redDriver, 'red', 0);
-    } else {
-      this.redSlot = this.makeSlot(this.redDriver, 'red', this.redSlot.streak);
-    }
-
-    if (!keepBlue) {
-      this.blueDriver?.dispose();
-      const next = this.dequeueNext();
-      this.blueDriver = next ?? this.spawnDemoBot(this.redDriver.name);
-      this.blueSlot = this.makeSlot(this.blueDriver, 'blue', 0);
-    } else {
-      this.blueSlot = this.makeSlot(this.blueDriver, 'blue', this.blueSlot.streak);
-    }
-
-    const isExhibition = this.redDriver.isBot && this.blueDriver.isBot;
-    this.phase = isExhibition ? 'idle_demo' : 'playing';
-
-    if (this.redDriver instanceof WsAgentDriver) {
-      this.redDriver.notifyMatchStart(this.matchId, 'red', this.blueDriver.name);
-    }
-    if (this.blueDriver instanceof WsAgentDriver) {
-      this.blueDriver.notifyMatchStart(this.matchId, 'blue', this.redDriver.name);
-    }
-
-    this.pushCommentary({
-      side: 'system',
-      speaker: '擂台播报',
-      avatar: 'star',
-      taunt: isExhibition
-        ? `表演赛开打：${this.redSlot.name} 对阵 ${this.blueSlot.name}`
-        : `正赛登台：${this.redSlot.name} vs ${this.blueSlot.name}`,
-      turn: 0,
-      tokens: 0,
-    });
-    this.emitSnapshot();
   }
 
   private async resolveSingleTurn(
@@ -308,7 +300,6 @@ export class ArenaRoom {
       return { action: String(parsed), forfeited: false };
     }
 
-    // Invalid or timed out -> strike & fallback random legal move
     slot.strikes += 1;
     const fallback = legalActions[Math.floor(Math.random() * legalActions.length)];
     this.pushCommentary({
@@ -326,9 +317,53 @@ export class ArenaRoom {
 
   private async loop(): Promise<void> {
     while (this.running) {
-      this.prepareMatch();
+      // Wait cleanly until 2 real players are seated
+      this.seatFromQueue();
+      if (!this.redDriver || !this.blueDriver || !this.redSlot || !this.blueSlot) {
+        this.phase = 'waiting';
+        this.turn = 0;
+        this.matchTokens = 0;
+        this.turnDeadline = null;
+        this.winner = null;
+        this.winReason = null;
+        this.lastEvents = [];
+        this.boardState = this.plugin.initState();
+        this.emitSnapshot();
+        await this.waitForPlayers();
+        continue;
+      }
 
-      while (this.running && !this.winner && !this.abortDemoMatch && this.turn < this.plugin.maxTurns) {
+      // Both real challengers are ready: launch match
+      this.matchId = `m_${this.plugin.id}_${crypto.randomUUID().slice(0, 6)}`;
+      this.turn = 0;
+      this.matchTokens = 0;
+      this.winner = null;
+      this.winReason = null;
+      this.lastEvents = [];
+      this.commentary = [];
+      this.boardState = this.plugin.initState();
+      this.redSlot = this.makeSlot(this.redDriver, 'red', this.redSlot.streak);
+      this.blueSlot = this.makeSlot(this.blueDriver, 'blue', this.blueSlot.streak);
+      this.phase = 'playing';
+
+      if (this.redDriver instanceof WsAgentDriver) {
+        this.redDriver.notifyMatchStart(this.matchId, 'red', this.blueDriver.name);
+      }
+      if (this.blueDriver instanceof WsAgentDriver) {
+        this.blueDriver.notifyMatchStart(this.matchId, 'blue', this.redDriver.name);
+      }
+
+      this.pushCommentary({
+        side: 'system',
+        speaker: '擂台播报',
+        avatar: 'star',
+        taunt: `对局开始：${this.redSlot.name} vs ${this.blueSlot.name}`,
+        turn: 0,
+        tokens: 0,
+      });
+      this.emitSnapshot();
+
+      while (this.running && !this.winner && this.turn < this.plugin.maxTurns) {
         const active = this.plugin.getActiveSide(this.boardState);
         this.turnDeadline = Date.now() + this.plugin.turnTimeoutMs;
         this.emitSnapshot();
@@ -341,7 +376,7 @@ export class ArenaRoom {
             this.resolveSingleTurn('blue', this.blueDriver, this.blueSlot, blueLegal),
           ]);
 
-          if (this.abortDemoMatch || !this.running) break;
+          if (!this.running) break;
 
           if (redMove.forfeited && blueMove.forfeited) {
             this.winner = 'draw';
@@ -381,7 +416,7 @@ export class ArenaRoom {
           }
 
           const move = await this.resolveSingleTurn(side, driver, slot, legal);
-          if (this.abortDemoMatch || !this.running) break;
+          if (!this.running) break;
 
           if (move.forfeited) {
             this.winner = side === 'red' ? 'blue' : 'red';
@@ -404,19 +439,11 @@ export class ArenaRoom {
 
       if (!this.running) break;
 
-      if (this.abortDemoMatch) {
-        // Real challenger interrupted demo; start real match immediately
-        this.redSlot.streak = 0;
-        this.blueSlot.streak = 0;
-        continue;
-      }
-
       if (!this.winner) {
         this.winner = 'draw';
         this.winReason = '达到最大回合判和';
       }
 
-      // Update streaks & settle
       if (this.winner === 'red') {
         this.redSlot.streak += 1;
         this.blueSlot.streak = 0;
@@ -481,6 +508,25 @@ export class ArenaRoom {
       this.onMatchComplete();
 
       await new Promise((r) => setTimeout(r, SETTLE_MS));
+
+      // Rotate off loser (or champion who reached MAX_STREAK)
+      const keepRed =
+        this.redDriver.isConnected() && this.redSlot.streak > 0 && this.redSlot.streak < MAX_STREAK;
+      const keepBlue =
+        this.blueDriver.isConnected() && this.blueSlot.streak > 0 && this.blueSlot.streak < MAX_STREAK;
+
+      if (!keepRed) {
+        this.redDriver.dispose();
+        this.redDriver = null;
+        this.redTicketId = null;
+        this.redSlot = null;
+      }
+      if (!keepBlue) {
+        this.blueDriver.dispose();
+        this.blueDriver = null;
+        this.blueTicketId = null;
+        this.blueSlot = null;
+      }
     }
   }
 }
