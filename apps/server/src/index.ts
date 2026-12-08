@@ -10,6 +10,7 @@ import {
   AVATAR_IDS,
   sanitizePublicText,
   type ArenaSnapshot,
+  type ArenaTimeControl,
   type AvatarId,
   type ByokJoinPayload,
   type GlobalStats,
@@ -162,6 +163,19 @@ app.get<{ Params: { gameId: string } }>('/api/arenas/:gameId', async (req, reply
   if (!arena) return reply.code(404).send({ error: 'Arena not found' });
   return arena.getSnapshot();
 });
+
+app.post<{ Params: { gameId: string }; Body: Partial<ArenaTimeControl> }>(
+  '/api/arenas/:gameId/config',
+  async (req, reply) => {
+    const arena = arenas.get(req.params.gameId);
+    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+    const timeControl = arena.setTimeControl(req.body ?? {});
+    if (!timeControl) {
+      return reply.code(400).send({ error: '仅棋类对弈擂台支持单步超时与罚时设置' });
+    }
+    return { timeControl };
+  },
+);
 
 app.post<{ Params: { gameId: string }; Body: ByokJoinPayload }>(
   '/api/arenas/:gameId/queue/byok',

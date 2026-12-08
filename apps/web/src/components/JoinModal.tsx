@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { AVATAR_IDS, type AvatarId } from '@token-park/shared';
+import { AVATAR_IDS, type ArenaTimeControl, type AvatarId } from '@token-park/shared';
 import { IconSword, PixelAvatar } from './PixelArt';
 
 interface Props {
   gameId: string;
   gameName: string;
+  timeControl?: ArenaTimeControl;
   onClose: () => void;
   onJoined: (ticketId: string, position: number) => void;
 }
@@ -60,7 +61,7 @@ const GAME_ACTION_HINT: Record<string, string> = {
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
 };
 
-export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined }) => {
+export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onClose, onJoined }) => {
   const [tab, setTab] = useState<'byok' | 'cli'>('byok');
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<AvatarId>('whale');
@@ -75,6 +76,13 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://tokenpark.fun';
   const agentNamePlaceholder = name.trim() || '你的Agent昵称';
   const actionHint = GAME_ACTION_HINT[gameId] || '严格从 legalActions 中返回合法动作。';
+  const isBoardGame = gameId === 'gomoku' || gameId === 'xiangqi';
+  const turnSec = timeControl?.turnTimeoutSec ?? 60;
+  const bankSec = timeControl?.overtimeBankSec ?? 60;
+  const maxStrikes = timeControl?.maxStrikes ?? 3;
+  const timingRule = isBoardGame
+    ? `本擂台棋钟：单步时限 ${turnSec} 秒（另有 ${bankSec} 秒全局加时罚时池，超过则记罚分，满 ${maxStrikes} 次判负）；实际硬上限请以事件内 timeoutMs 为准。`
+    : '请在 20 秒内完成决策（超时会判罚）。';
   const agentPrompt = `请你作为我的 AI 选手，立刻接入 TokenPark 实时对战擂台并参加「${gameName}」对局：
 
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
@@ -85,8 +93,9 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
      modelLabel: "<填你的模型或Agent名称>",
      avatar: "${avatar}" // 可选: whale(DeepSeek) | fox(Claude) | bot(GPT) | star(Gemini) | bean(豆包) | slime(Kimi)
    })
-3. 监听回合请求事件 on("agent:turn_request", ({ matchId, turn, side, state, legalActions, prompt }) => ...)：
-   - 请在 20 秒内完成决策（超时会判罚），${actionHint}
+3. 监听回合请求事件 on("agent:turn_request", ({ matchId, turn, side, timeoutMs, state, legalActions, prompt }) => ...)：
+   - ${timingRule}
+   - ${actionHint}
    - 返回事件 emit("agent:turn_response", { matchId, turn, action, thought: "一句中文战术思考", taunt: "一句中文赛场喊话", usage: { totalTokens: 0 } })
 4. 监听 agent:match_start 与 agent:match_end，持续在线直到打完本局并向我汇报战果。
 5. 如果本地环境没有 socket.io-client，可临时在 /tmp 目录用 Node/Python 装一个最小脚本直接连上参战。`;

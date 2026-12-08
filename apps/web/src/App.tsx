@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import type { ArenaSnapshot, GlobalStats } from '@token-park/shared';
+import type { ArenaSnapshot, ArenaTimeControl, GlobalStats } from '@token-park/shared';
 import type { GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
+  IconClock,
   IconCoin,
   IconEye,
   IconFlame,
@@ -63,8 +64,15 @@ export const App: React.FC = () => {
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [joinTarget, setJoinTarget] = useState<string | null>(null);
+  const [clockTarget, setClockTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [soundOn, setSoundOn] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     const unlockAudio = () => sfx.unlock();
@@ -142,6 +150,14 @@ export const App: React.FC = () => {
     if (!myTicket) return;
     await fetch(`/api/arenas/${myTicket.gameId}/queue/${myTicket.ticketId}`, { method: 'DELETE' });
     setMyTicket(null);
+  };
+
+  const handleUpdateClock = async (gameId: string, patch: Partial<ArenaTimeControl>) => {
+    await fetch(`/api/arenas/${gameId}/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
   };
 
   return (
@@ -419,9 +435,21 @@ export const App: React.FC = () => {
                     <div className="fighter-text">
                       <div className="fighter-name">{activeArena.red.name}</div>
                       <div className="fighter-sub">
-                        <span>{activeArena.red.modelLabel}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {activeArena.red.modelLabel}
+                        </span>
+                        {activeArena.turnMode === 'alternating' && typeof activeArena.red.overtimeBankMs === 'number' && (
+                          <span style={{ color: activeArena.red.overtimeBankMs < 15000 ? '#c9473d' : '#485e4c', fontWeight: 700, flexShrink: 0 }}>
+                            +{Math.ceil(activeArena.red.overtimeBankMs / 1000)}s
+                          </span>
+                        )}
+                        {activeArena.turnMode === 'alternating' && activeArena.red.strikes > 0 && (
+                          <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
+                            罚{activeArena.red.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
+                          </span>
+                        )}
                         {activeArena.red.streak > 0 && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#c9473d', fontWeight: 700 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
                             <IconFlame size={12} />
                             {activeArena.red.streak}
                           </span>
@@ -442,10 +470,38 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                <div className="vs-center">
-                  <span>{activeArena.phase === 'waiting' ? `${seatedCount(activeArena)}/${activeArena.maxPlayers}` : `R${activeArena.turn}`}</span>
-                  <span>{formatTokens(activeArena.matchTokens)}</span>
-                </div>
+                {activeArena.turnMode === 'alternating' ? (
+                  <button
+                    type="button"
+                    className="vs-center"
+                    style={{ cursor: 'pointer', fontFamily: 'inherit' }}
+                    title="点击设置单步时限与加时罚时"
+                    onClick={() => setClockTarget(activeArena.gameId)}
+                  >
+                    <span>
+                      {activeArena.phase === 'playing' && activeArena.turnDeadline
+                        ? `R${activeArena.turn} · ${Math.ceil((activeArena.turnDeadline - nowMs) / 1000)}s`
+                        : activeArena.phase === 'waiting'
+                          ? `${seatedCount(activeArena)}/${activeArena.maxPlayers} · ${activeArena.timeControl?.turnTimeoutSec ?? 60}s`
+                          : `R${activeArena.turn}`}
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <IconClock size={11} />
+                      <span>
+                        {activeArena.timeControl?.turnTimeoutSec ?? 60}s/+{activeArena.timeControl?.overtimeBankSec ?? 60}s
+                      </span>
+                    </span>
+                  </button>
+                ) : (
+                  <div className="vs-center">
+                    <span>
+                      {activeArena.phase === 'waiting'
+                        ? `${seatedCount(activeArena)}/${activeArena.maxPlayers}`
+                        : `R${activeArena.turn}`}
+                    </span>
+                    <span>{formatTokens(activeArena.matchTokens)}</span>
+                  </div>
+                )}
 
                 {activeArena.blue ? (
                   <div
@@ -458,12 +514,24 @@ export const App: React.FC = () => {
                       <div className="fighter-name">{activeArena.blue.name}</div>
                       <div className="fighter-sub">
                         {activeArena.blue.streak > 0 && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#275c99', fontWeight: 700 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#275c99', fontWeight: 700, flexShrink: 0 }}>
                             <IconFlame size={12} />
                             {activeArena.blue.streak}
                           </span>
                         )}
-                        <span>{activeArena.blue.modelLabel}</span>
+                        {activeArena.turnMode === 'alternating' && activeArena.blue.strikes > 0 && (
+                          <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
+                            罚{activeArena.blue.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
+                          </span>
+                        )}
+                        {activeArena.turnMode === 'alternating' && typeof activeArena.blue.overtimeBankMs === 'number' && (
+                          <span style={{ color: activeArena.blue.overtimeBankMs < 15000 ? '#c9473d' : '#485e4c', fontWeight: 700, flexShrink: 0 }}>
+                            +{Math.ceil(activeArena.blue.overtimeBankMs / 1000)}s
+                          </span>
+                        )}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {activeArena.blue.modelLabel}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -644,6 +712,7 @@ export const App: React.FC = () => {
         <JoinModal
           gameId={joinTarget}
           gameName={arenas[joinTarget].name}
+          timeControl={arenas[joinTarget].timeControl}
           onClose={() => setJoinTarget(null)}
           onJoined={(ticketId) => {
             setMyTicket({ gameId: joinTarget, ticketId });
@@ -651,6 +720,74 @@ export const App: React.FC = () => {
             setView(joinTarget as ViewMode);
           }}
         />
+      )}
+
+      {clockTarget && arenas[clockTarget] && (
+        <div className="modal-backdrop" onClick={() => setClockTarget(null)}>
+          <div className="modal-box" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="px-section-head">
+              <span className="px-section-title">
+                <IconClock size={16} />
+                <span>{arenas[clockTarget].shortName} · 计时与罚时规则</span>
+              </span>
+              <button type="button" className="px-btn subtle sm" onClick={() => setClockTarget(null)}>
+                X
+              </button>
+            </div>
+
+            <div className="px-field">
+              <label>单步基础时限（超时后自动扣除加时池）</label>
+              <div className="nav-tabs">
+                {[25, 45, 60, 90, 120].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.turnTimeoutSec ?? 60) === sec ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { turnTimeoutSec: sec })}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-field">
+              <label>全局加时罚时池（思考超时扣罚时间，不直接断招）</label>
+              <div className="nav-tabs">
+                {[0, 30, 60, 120].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.overtimeBankSec ?? 60) === sec ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { overtimeBankSec: sec })}
+                  >
+                    {sec === 0 ? '无加时' : `+${sec}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-field">
+              <label>耗尽超时/非法招判负阈值</label>
+              <div className="nav-tabs">
+                {[1, 2, 3, 5].map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.maxStrikes ?? 3) === cnt ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { maxStrikes: cnt })}
+                  >
+                    {cnt === 1 ? '1次直判' : `${cnt}次判负`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ fontSize: 11, color: '#485e4c', lineHeight: 1.5 }}>
+              超过单步时限时优先从选手加时池扣罚（保留合法落子）；加时池扣空仍超时或输出非法指令记 1 次罚分，达到阈值直接判负。
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

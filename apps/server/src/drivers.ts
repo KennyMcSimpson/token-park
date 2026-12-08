@@ -35,6 +35,7 @@ export interface AgentDriver {
     legalActions: string[],
     matchId: string,
     turn: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult>;
   dispose(): void;
 }
@@ -153,15 +154,19 @@ export class ByokDriver implements AgentDriver {
     state: unknown,
     side: Side,
     legalActions: string[],
+    _matchId?: string,
+    _turn?: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult> {
     const start = Date.now();
     if (!this.apiKey || !this.alive) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Driver disposed' };
     }
 
+    const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
     const prompt = plugin.serializeForLLM(state, side, legalActions);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), plugin.turnTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
       const endpoint = this.baseUrl.endsWith('/chat/completions')
@@ -338,17 +343,19 @@ export class WsAgentDriver implements AgentDriver {
     legalActions: string[],
     matchId: string,
     turn: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult> {
     if (!this.socket.connected) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' };
     }
 
+    const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
     const req: TurnRequestPayload = {
       matchId,
       gameId: plugin.id,
       side,
       turn,
-      timeoutMs: plugin.turnTimeoutMs,
+      timeoutMs: effectiveTimeout,
       state,
       legalActions,
       prompt: plugin.serializeForLLM(state, side, legalActions),
@@ -368,12 +375,12 @@ export class WsAgentDriver implements AgentDriver {
             thought: '',
             taunt: '',
             tokens: 0,
-            latencyMs: plugin.turnTimeoutMs,
+            latencyMs: effectiveTimeout,
             timedOut: true,
             error: 'Timeout',
           });
         }
-      }, plugin.turnTimeoutMs);
+      }, effectiveTimeout);
 
       const originalResolve = resolve;
       this.pendingResolve = (res) => {
