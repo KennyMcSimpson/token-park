@@ -313,7 +313,7 @@ export class ArenaRoom {
     driver: AgentDriver,
     slot: PlayerSlot,
     legalActions: string[],
-  ): Promise<{ action: string; forfeited: boolean }> {
+  ): Promise<{ action: string; forfeited: boolean; forfeitReason?: string }> {
     const tc = this.timeControl;
     const baseMs = tc ? tc.turnTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
     const bankMs = tc ? Math.max(0, slot.overtimeBankMs ?? tc.overtimeBankSec * 1000) : 0;
@@ -373,7 +373,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true };
+      return { action: fallback, forfeited: true, forfeitReason: '断线判负' };
     }
 
     // Immediate eviction for zombie/AFK players who time out completely on their very first move without ever replying
@@ -388,7 +388,7 @@ export class ArenaRoom {
         turn: this.turn + 1,
         tokens: 0,
       });
-      return { action: fallback, forfeited: true };
+      return { action: fallback, forfeited: true, forfeitReason: '超时无响应判负' };
     }
 
     slot.strikes += 1;
@@ -564,7 +564,7 @@ export class ArenaRoom {
 
           if (move.forfeited) {
             this.winner = side === 'red' ? 'blue' : 'red';
-            this.winReason = `${this.sideLabel(side)}连续超时判负`;
+            this.winReason = `${this.sideLabel(side)}${move.forfeitReason ?? '连续超时判负'}`;
             break;
           }
 

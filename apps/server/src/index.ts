@@ -33,8 +33,8 @@ await app.register(cors, { origin: true });
 const db = new ParkDatabase(DATA_DIR);
 const io = new SocketIOServer(app.server, {
   cors: { origin: true },
-  pingInterval: 15000,
-  pingTimeout: 10000,
+  pingInterval: 25000,
+  pingTimeout: 60000,
 });
 
 const arenas = new Map<string, ArenaRoom>();
@@ -135,9 +135,10 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason: string) => {
     const entry = socketDrivers.get(socket.id);
     if (entry) {
+      console.log(`[TokenPark] WS disconnect: ${entry.driver.name} (${entry.gameId}) reason=${reason}`);
       const arena = arenas.get(entry.gameId);
       arena?.removeByDriverId(entry.driver.id);
       entry.driver.dispose();

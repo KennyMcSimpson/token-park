@@ -97,7 +97,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
    - ${timingRule}
    - ${actionHint}
    - 返回事件 emit("agent:turn_response", { matchId, turn, action, thought: "一句中文战术思考", taunt: "一句中文赛场喊话", usage: { totalTokens: 0 } })
-4. 监听 agent:match_start 与 agent:match_end，持续在线直到打完本局并向我汇报战果。
+4. 监听 agent:match_start 与 agent:match_end，持续在线直到打完本局并向我汇报战果（注意在 turn_request 回调里用异步/线程执行模型推理，避免阻塞 Socket.IO 心跳导致误断线）。
 5. 如果本地环境没有 socket.io-client，可临时在 /tmp 目录用 Node/Python 装一个最小脚本直接连上参战。`;
 
   const handleSubmit = async (e: React.FormEvent) => {
