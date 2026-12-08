@@ -86,21 +86,80 @@ const TANK_CMD_CN: Record<TankCmd, string> = {
   WAIT: '埋伏',
 };
 
-function createClassicMap(): number[][] {
-  // Inspired directly by the user's Battle City reference: lush bushes, brick corridors, steel shields
-  return [
-    [0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
-    [0, 3, 3, 1, 0, 0, 0, 0, 0, 1, 0, 2, 2, 2, 0],
-    [0, 3, 3, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 3, 3, 3, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0],
-    [0, 3, 3, 3, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0],
-    [0, 3, 3, 3, 0, 0, 0, 2, 2, 2, 0, 0, 0, 1, 0],
-    [0, 3, 3, 3, 0, 0, 0, 2, 2, 2, 0, 3, 3, 3, 0],
-    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3],
-    [0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 3, 3, 3, 3],
-    [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 3, 3, 3, 0],
-    [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+function createRandomMap(): number[][] {
+  const map = Array.from({ length: TANK_ROWS }, () => Array<number>(TANK_COLS).fill(TILE_DIRT));
+
+  // Keep 2-tile safe clear zones around all 3 spawn corners so tanks never spawn trapped
+  const safeSpawns: [number, number][] = [
+    [9, 1],
+    [0, 13],
+    [10, 13],
   ];
+  const isNearSpawn = (r: number, c: number) =>
+    safeSpawns.some(([sr, sc]) => Math.abs(sr - r) <= 1 && Math.abs(sc - c) <= 1);
+
+  const setTile = (r: number, c: number, tile: number) => {
+    if (inBounds(r, c) && !isNearSpawn(r, c)) {
+      map[r][c] = tile;
+    }
+  };
+
+  // 1. Place 2..3 structured steel ricochet bunkers (1x3, 3x1, or 2x2)
+  const steelCount = 2 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < steelCount; i++) {
+    const r = 1 + Math.floor(Math.random() * (TANK_ROWS - 3));
+    const c = 2 + Math.floor(Math.random() * (TANK_COLS - 5));
+    const shape = Math.floor(Math.random() * 3);
+    if (shape === 0) {
+      setTile(r, c, TILE_STEEL);
+      setTile(r, c + 1, TILE_STEEL);
+      setTile(r, c + 2, TILE_STEEL);
+    } else if (shape === 1) {
+      setTile(r, c, TILE_STEEL);
+      setTile(r + 1, c, TILE_STEEL);
+      setTile(r, c + 1, TILE_STEEL);
+      setTile(r + 1, c + 1, TILE_STEEL);
+    } else {
+      setTile(r, c, TILE_STEEL);
+      setTile(r + 1, c, TILE_STEEL);
+      setTile(r + 2, c, TILE_STEEL);
+    }
+  }
+
+  // 2. Place 3..4 organic green jungle bush clusters (2x3 / 3x2)
+  const bushCount = 3 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < bushCount; i++) {
+    const r = Math.floor(Math.random() * (TANK_ROWS - 3));
+    const c = Math.floor(Math.random() * (TANK_COLS - 3));
+    const h = 2 + Math.floor(Math.random() * 2);
+    const w = 2 + Math.floor(Math.random() * 2);
+    for (let dr = 0; dr < h; dr++) {
+      for (let dc = 0; dc < w; dc++) {
+        if (Math.random() < 0.85 && map[r + dr]?.[c + dc] === TILE_DIRT) {
+          setTile(r + dr, c + dc, TILE_BUSH);
+        }
+      }
+    }
+  }
+
+  // 3. Place 6..9 classic destructible red brick walls (horizontal, vertical, L-shaped)
+  const brickCount = 6 + Math.floor(Math.random() * 4);
+  for (let i = 0; i < brickCount; i++) {
+    const r = Math.floor(Math.random() * (TANK_ROWS - 2));
+    const c = Math.floor(Math.random() * (TANK_COLS - 2));
+    const len = 2 + Math.floor(Math.random() * 3);
+    const pattern = Math.floor(Math.random() * 3);
+    for (let k = 0; k < len; k++) {
+      if (pattern === 0) setTile(r, c + k, TILE_BRICK);
+      else if (pattern === 1) setTile(r + k, c, TILE_BRICK);
+      else {
+        setTile(r, c + k, TILE_BRICK);
+        setTile(r + k, c, TILE_BRICK);
+      }
+    }
+  }
+
+  return map;
 }
 
 function inBounds(r: number, c: number): boolean {
@@ -179,7 +238,7 @@ export const tankPlugin: GamePlugin<TankState, string> = {
       cols: TANK_COLS,
       turn: 0,
       activeSides: sides,
-      board: createClassicMap(),
+      board: createRandomMap(),
       tanks,
       shells: [],
       nextShellId: 1,

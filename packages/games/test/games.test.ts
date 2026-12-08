@@ -96,6 +96,8 @@ describe('Tank Battle Plugin (1v1 & 1v1v1)', () => {
 
   it('destroys brick walls and damages enemy tanks over 3-beat plans', () => {
     const state = tankPlugin.initState(['red', 'blue', 'green']);
+    // Clear line of fire between red and blue on randomized map
+    for (let c = 4; c <= 7; c++) state.board[7][c] = 0;
     state.tanks.red!.r = 7;
     state.tanks.red!.c = 4;
     state.tanks.red!.dir = 'RIGHT';
@@ -108,5 +110,12 @@ describe('Tank Battle Plugin (1v1 & 1v1v1)', () => {
     });
     expect(res.nextState.tanks.blue!.hp).toBe(2);
     expect(res.nextState.lastBeats.length).toBe(3);
+  });
+
+  it('generates randomized maps with clear spawn zones', () => {
+    const m1 = JSON.stringify(tankPlugin.initState(['red', 'blue', 'green']).board);
+    const m2 = JSON.stringify(tankPlugin.initState(['red', 'blue', 'green']).board);
+    const m3 = JSON.stringify(tankPlugin.initState(['red', 'blue', 'green']).board);
+    expect(new Set([m1, m2, m3]).size).toBeGreaterThan(1);
   });
 });

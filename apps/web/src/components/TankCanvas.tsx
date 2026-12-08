@@ -292,11 +292,18 @@ export const TankCanvas: React.FC<Props> = ({ state, compact = false, beatMs = 1
         ctx.fillRect(sx - 2, sy - 2, 4, 4);
       }
 
-      // 4. Green Jungle Bushes drawn OVER tanks (true Battle City camouflage!)
+      // 4. Green Jungle Bushes drawn OVER tanks (semi-transparent when a tank hides inside so spectators still see stealth ambushes!)
       for (let r = 0; r < state.rows; r++) {
         for (let c = 0; c < state.cols; c++) {
           if (board[r]?.[c] === TILE_BUSH) {
+            const tankInside = state.activeSides.some((s) => {
+              const t = tanks[s];
+              return t && t.alive && Math.abs(t.r - r) <= 0.6 && Math.abs(t.c - c) <= 0.6;
+            });
+            ctx.save();
+            ctx.globalAlpha = tankInside ? 0.56 : 0.94;
             drawBushTile(ctx, c * tile, r * tile, tile, timeSec);
+            ctx.restore();
           }
         }
       }
