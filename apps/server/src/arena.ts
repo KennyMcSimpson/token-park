@@ -184,6 +184,15 @@ export class ArenaRoom {
     }
   }
 
+  private getSuggestedBeatMs(): number {
+    return Math.round(Math.max(1050, Math.min(2200, this.rollingTurnMs / 3)));
+  }
+
+  private async sleepMs(ms: number): Promise<void> {
+    if (ms <= 0 || !this.running) return;
+    await new Promise((r) => setTimeout(r, ms));
+  }
+
   getSnapshot(): ArenaSnapshot {
     const queueView: QueueEntry[] = this.queue.map((q) => ({
       ticketId: q.ticketId,
@@ -205,7 +214,7 @@ export class ArenaRoom {
       maxTurns: this.plugin.maxTurns,
       activeSide: this.phase === 'playing' ? this.plugin.getActiveSide(this.boardState) : null,
       turnDeadline: this.turnDeadline,
-      suggestedBeatMs: Math.round(Math.max(1050, Math.min(2200, this.rollingTurnMs / 3))),
+      suggestedBeatMs: this.getSuggestedBeatMs(),
       maxPlayers: this.maxPlayers,
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
@@ -364,6 +373,8 @@ export class ArenaRoom {
       });
       this.emitSnapshot();
 
+      let lastStepEmitAt = 0;
+
       while (this.running && !this.winner && this.turn < this.plugin.maxTurns) {
         const active = this.plugin.getActiveSide(this.boardState);
         this.turnDeadline = Date.now() + this.plugin.turnTimeoutMs;
@@ -384,9 +395,19 @@ export class ArenaRoom {
             }),
           );
           const turnElapsed = Date.now() - turnStart;
-          this.rollingTurnMs = Math.round(this.rollingTurnMs * 0.65 + Math.min(9000, Math.max(2400, turnElapsed)) * 0.35);
+          this.rollingTurnMs = Math.round(this.rollingTurnMs * 0.65 + Math.min(9000, Math.max(3150, turnElapsed)) * 0.35);
 
           if (!this.running) break;
+
+          // Pace emission to match the frontend's 3-beat playback window so fast models never outrun or drop animations
+          if (lastStepEmitAt > 0) {
+            const minGapMs = this.getSuggestedBeatMs() * 3;
+            const remainMs = minGapMs - (Date.now() - lastStepEmitAt);
+            if (remainMs > 0) {
+              await this.sleepMs(remainMs);
+              if (!this.running) break;
+            }
+          }
 
           const activeNonForfeited = results.filter((r) => !r.forfeited);
           if (activeNonForfeited.length === 0) {
@@ -429,6 +450,14 @@ export class ArenaRoom {
           const move = await this.resolveSingleTurn(side, driver, slot, legal);
           if (!this.running) break;
 
+          if (lastStepEmitAt > 0) {
+            const remainMs = 1100 - (Date.now() - lastStepEmitAt);
+            if (remainMs > 0) {
+              await this.sleepMs(remainMs);
+              if (!this.running) break;
+            }
+          }
+
           if (move.forfeited) {
             this.winner = side === 'red' ? 'blue' : 'red';
             this.winReason = `${this.sideLabel(side)}连续超时判负`;
@@ -446,6 +475,13 @@ export class ArenaRoom {
         }
 
         this.emitSnapshot();
+        lastStepEmitAt = Date.now();
+
+        // Let the final turn's animation finish cleanly on spectators' screens before switching to settling
+        if (this.winner) {
+          const finishHoldMs = this.plugin.turnMode === 'simultaneous' ? this.getSuggestedBeatMs() * 3 : 900;
+          await this.sleepMs(finishHoldMs);
+        }
       }
 
       if (!this.running) break;
