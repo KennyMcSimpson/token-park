@@ -81,7 +81,7 @@ function formatTimeHHMM(timestamp: number): string {
   return `${hh}:${mm}`;
 }
 
-export const DanmakuBar: React.FC<DanmakuBarProps> = ({
+export const DanmakuBar: React.FC<DanmakuBarProps> = React.memo(({
   gameId,
   prefs,
   onUpdatePrefs,
@@ -578,4 +578,4 @@ export const DanmakuBar: React.FC<DanmakuBarProps> = ({
       )}
     </div>
   );
-};
+});

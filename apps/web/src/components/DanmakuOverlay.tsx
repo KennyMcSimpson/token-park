@@ -134,7 +134,7 @@ function pruneSeenIds(seen: Set<string>): void {
   }
 }
 
-export const DanmakuOverlay: React.FC<DanmakuOverlayProps> = ({
+export const DanmakuOverlay: React.FC<DanmakuOverlayProps> = React.memo(({
   gameId,
   enabled,
   opacity,
@@ -143,6 +143,7 @@ export const DanmakuOverlay: React.FC<DanmakuOverlayProps> = ({
 }) => {
   const [activeItems, setActiveItems] = useState<ActiveDanmakuItem[]>([]);
 
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const layerRef = useRef<HTMLDivElement | null>(null);
   const sizeRef = useRef<{ width: number; height: number }>({
     width: DEFAULT_WIDTH,
@@ -207,6 +208,59 @@ export const DanmakuOverlay: React.FC<DanmakuOverlayProps> = ({
       setActiveItems([]);
     }
   }, [clearAllTimers]);
+
+  // Align the overlay box pixel-for-pixel with the sibling <canvas> inside .stage-frame,
+  // preserving native 100dvh flex canvas scaling without an intermediate wrapper.
+  useEffect(() => {
+    const box = stageBoxRef.current;
+    const parent = box?.parentElement;
+    if (!box || !parent) return;
+
+    let observedCanvas: HTMLCanvasElement | null = null;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncBounds()) : null;
+
+    const syncBounds = () => {
+      const canvas = parent.querySelector('canvas');
+      if (canvas !== observedCanvas) {
+        if (observedCanvas && resizeObserver) {
+          resizeObserver.unobserve(observedCanvas);
+        }
+        observedCanvas = canvas;
+        if (observedCanvas && resizeObserver) {
+          resizeObserver.observe(observedCanvas);
+        }
+      }
+
+      if (canvas && canvas.offsetWidth > 0 && canvas.offsetHeight > 0) {
+        box.style.left = `${canvas.offsetLeft}px`;
+        box.style.top = `${canvas.offsetTop}px`;
+        box.style.width = `${canvas.offsetWidth}px`;
+        box.style.height = `${canvas.offsetHeight}px`;
+        box.style.right = 'auto';
+        box.style.bottom = 'auto';
+      } else {
+        box.style.left = '';
+        box.style.top = '';
+        box.style.width = '';
+        box.style.height = '';
+        box.style.right = '';
+        box.style.bottom = '';
+      }
+    };
+
+    syncBounds();
+    resizeObserver?.observe(parent);
+
+    const mutationObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(() => syncBounds()) : null;
+    mutationObserver?.observe(parent, { childList: true });
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [gameId]);
 
   // Measure live layer dimensions via ResizeObserver without causing re-renders.
   useEffect(() => {
@@ -435,43 +489,44 @@ export const DanmakuOverlay: React.FC<DanmakuOverlayProps> = ({
   const safeGameClass = SAFE_GAMES.has(gameId) ? gameId : 'default';
 
   return (
-    <div
-      ref={layerRef}
-      className={`danmaku-layer danmaku-safe-${safeGameClass}`}
-      style={{ opacity }}
-      aria-hidden="true"
-    >
-      {activeItems.map((item) => {
-        const style: DanmakuItemStyle = {
-          color: DANMAKU_COLOR_HEX[item.color],
-          animationDuration: `${item.durationMs}ms`,
-        };
-        if (item.mode === 'scroll') {
-          style.top = `${item.offsetPx}px`;
-          style['--dm-from-x'] = `${item.fromX ?? DEFAULT_WIDTH + 16}px`;
-        } else if (item.mode === 'top') {
-          style.top = `${item.offsetPx}px`;
-        } else {
-          style.bottom = `${item.offsetPx}px`;
-        }
+    <div ref={stageBoxRef} className="danmaku-stage-box" aria-hidden="true">
+      <div
+        ref={layerRef}
+        className={`danmaku-layer danmaku-safe-${safeGameClass}`}
+        style={{ opacity }}
+      >
+        {activeItems.map((item) => {
+          const style: DanmakuItemStyle = {
+            color: DANMAKU_COLOR_HEX[item.color],
+            animationDuration: `${item.durationMs}ms`,
+          };
+          if (item.mode === 'scroll') {
+            style.top = `${item.offsetPx}px`;
+            style['--dm-from-x'] = `${item.fromX ?? DEFAULT_WIDTH + 16}px`;
+          } else if (item.mode === 'top') {
+            style.top = `${item.offsetPx}px`;
+          } else {
+            style.bottom = `${item.offsetPx}px`;
+          }
 
-        return (
-          <div
-            key={item.uid}
-            className={`danmaku-item ${item.mode}${item.isSelf ? ' is-self' : ''}`}
-            style={style}
-            onAnimationEnd={(e) => {
-              if (e.target !== e.currentTarget) return;
-              removeItem(item.uid);
-            }}
-          >
-            {item.badge && (
-              <span className={`danmaku-badge ${item.badge.tone}`}>{item.badge.label}</span>
-            )}
-            <span className="danmaku-text">{item.text}</span>
-          </div>
-        );
-      })}
+          return (
+            <div
+              key={item.uid}
+              className={`danmaku-item ${item.mode}${item.isSelf ? ' is-self' : ''}`}
+              style={style}
+              onAnimationEnd={(e) => {
+                if (e.target !== e.currentTarget) return;
+                removeItem(item.uid);
+              }}
+            >
+              {item.badge && (
+                <span className={`danmaku-badge ${item.badge.tone}`}>{item.badge.label}</span>
+              )}
+              <span className="danmaku-text">{item.text}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
-};
+});

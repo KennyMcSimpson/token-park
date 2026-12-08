@@ -310,6 +310,14 @@ export const IconTrophy: React.FC<IconProps> = ({ size = 16 }) => (
   </svg>
 );
 
+export const IconClock: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="2" y="2" width="12" height="12" fill="#f4edd7" stroke="#243628" strokeWidth="1.6" />
+    <rect x="7" y="4" width="2" height="5" fill="#243628" />
+    <rect x="7" y="7" width="5" height="2" fill="#c9473d" />
+  </svg>
+);
+
 export const IconSword: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     <rect x="10" y="2" width="4" height="4" fill="#dce7f2" />

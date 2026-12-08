@@ -42,6 +42,12 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   chooseDemoAction(state: TState, side: Side): BotDecision<TAction>;
 }
 
+export interface ArenaTimeControl {
+  turnTimeoutSec: number;
+  overtimeBankSec: number;
+  maxStrikes: number;
+}
+
 export interface PlayerSlot {
   id: string;
   name: string;
@@ -54,6 +60,7 @@ export interface PlayerSlot {
   tokensUsed: number;
   lastLatencyMs: number;
   strikes: number;
+  overtimeBankMs?: number;
 }
 
 export interface QueueEntry {
@@ -89,6 +96,7 @@ export interface ArenaSnapshot {
   maxTurns: number;
   activeSide: Side | 'both' | 'all' | null;
   turnDeadline: number | null;
+  timeControl?: ArenaTimeControl;
   suggestedBeatMs?: number;
   maxPlayers: number;
   red: PlayerSlot | null;

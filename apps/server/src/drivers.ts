@@ -35,6 +35,7 @@ export interface AgentDriver {
     legalActions: string[],
     matchId: string,
     turn: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult>;
   dispose(): void;
 }
@@ -153,15 +154,19 @@ export class ByokDriver implements AgentDriver {
     state: unknown,
     side: Side,
     legalActions: string[],
+    _matchId?: string,
+    _turn?: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult> {
     const start = Date.now();
     if (!this.apiKey || !this.alive) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Driver disposed' };
     }
 
+    const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
     const prompt = plugin.serializeForLLM(state, side, legalActions);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), plugin.turnTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
       const endpoint = this.baseUrl.endsWith('/chat/completions')
@@ -338,17 +343,19 @@ export class WsAgentDriver implements AgentDriver {
     legalActions: string[],
     matchId: string,
     turn: number,
+    timeoutMs?: number,
   ): Promise<DriverTurnResult> {
     if (!this.socket.connected) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' };
     }
 
+    const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
     const req: TurnRequestPayload = {
       matchId,
       gameId: plugin.id,
       side,
       turn,
-      timeoutMs: plugin.turnTimeoutMs,
+      timeoutMs: effectiveTimeout,
       state,
       legalActions,
       prompt: plugin.serializeForLLM(state, side, legalActions),
@@ -358,28 +365,46 @@ export class WsAgentDriver implements AgentDriver {
       this.pendingMatchId = matchId;
       this.pendingTurn = turn;
       this.pendingStart = Date.now();
-      this.pendingResolve = resolve;
 
-      const timer = setTimeout(() => {
-        if (this.pendingResolve === resolve) {
-          this.pendingResolve = null;
-          resolve({
-            rawAction: '',
-            thought: '',
-            taunt: '',
-            tokens: 0,
-            latencyMs: plugin.turnTimeoutMs,
-            timedOut: true,
-            error: 'Timeout',
-          });
-        }
-      }, plugin.turnTimeoutMs);
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
 
-      const originalResolve = resolve;
-      this.pendingResolve = (res) => {
-        clearTimeout(timer);
-        originalResolve(res);
+      const onDisconnect = () => {
+        finish({
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - this.pendingStart,
+          error: 'Socket disconnected',
+        });
       };
+
+      const finish = (res: DriverTurnResult) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.socket.off?.('disconnect', onDisconnect);
+        if (this.pendingResolve === finish) {
+          this.pendingResolve = null;
+        }
+        resolve(res);
+      };
+
+      this.pendingResolve = finish;
+      this.socket.once?.('disconnect', onDisconnect);
+
+      timer = setTimeout(() => {
+        finish({
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - this.pendingStart,
+          timedOut: true,
+          error: 'Timeout',
+        });
+      }, effectiveTimeout);
 
       this.socket.emit('agent:turn_request', req);
     });
