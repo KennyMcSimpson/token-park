@@ -25,6 +25,7 @@ const DEMO_PERSONAS: { name: string; modelLabel: string; avatar: AvatarId }[] = 
   { name: 'GPT-5', modelLabel: 'gpt-5', avatar: 'bot' },
   { name: 'Gemini-Pro', modelLabel: 'gemini-pro', avatar: 'star' },
   { name: 'Doubao-Pro', modelLabel: 'doubao-pro', avatar: 'bean' },
+  { name: 'Kimi-K2', modelLabel: 'kimi-k2', avatar: 'slime' },
 ];
 
 const MAX_STREAK = 3;

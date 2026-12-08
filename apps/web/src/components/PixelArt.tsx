@@ -180,82 +180,201 @@ export const PixelMeadowFooter: React.FC = () => (
 export const PixelAvatar: React.FC<{ avatar: AvatarId; size?: number }> = ({ avatar, size = 32 }) => {
   switch (avatar) {
     case 'whale':
+      // DeepSeek: signature royal-blue pixel whale
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Whale Avatar">
-          <rect x="3" y="5" width="10" height="7" fill="#3b82c4" />
-          <rect x="2" y="7" width="12" height="4" fill="#3b82c4" />
-          <rect x="12" y="4" width="3" height="3" fill="#2b5f94" />
-          <rect x="4" y="9" width="7" height="3" fill="#c7e4fa" />
-          <rect x="5" y="7" width="2" height="2" fill="#243628" />
-          <rect x="5" y="7" width="1" height="1" fill="#ffffff" />
-          <rect x="7" y="2" width="1" height="3" fill="#8fd3ff" />
-          <rect x="5" y="1" width="2" height="1" fill="#8fd3ff" />
-          <rect x="8" y="1" width="2" height="1" fill="#8fd3ff" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="DeepSeek">
+          {/* Water spout */}
+          <rect x="10" y="2" width="2" height="4" fill="#82b4ff" />
+          <rect x="8" y="2" width="2" height="2" fill="#b8d6ff" />
+          <rect x="12" y="2" width="2" height="2" fill="#b8d6ff" />
+          {/* Dark outline */}
+          <rect x="5" y="7" width="10" height="1" fill="#1b2b5e" />
+          <rect x="3" y="8" width="2" height="2" fill="#1b2b5e" />
+          <rect x="15" y="8" width="2" height="3" fill="#1b2b5e" />
+          <rect x="2" y="10" width="1" height="7" fill="#1b2b5e" />
+          <rect x="3" y="17" width="2" height="2" fill="#1b2b5e" />
+          <rect x="5" y="19" width="11" height="1" fill="#1b2b5e" />
+          <rect x="16" y="17" width="2" height="2" fill="#1b2b5e" />
+          {/* Whale body */}
+          <rect x="5" y="8" width="10" height="9" fill="#4d6bfe" />
+          <rect x="3" y="10" width="13" height="7" fill="#4d6bfe" />
+          <rect x="5" y="17" width="11" height="2" fill="#4d6bfe" />
+          {/* Top highlight */}
+          <rect x="6" y="9" width="6" height="2" fill="#7793ff" />
+          {/* Tail fin */}
+          <rect x="16" y="12" width="3" height="4" fill="#3a54d6" />
+          <rect x="18" y="9" width="4" height="4" fill="#4d6bfe" />
+          <rect x="19" y="8" width="3" height="1" fill="#1b2b5e" />
+          <rect x="22" y="9" width="1" height="4" fill="#1b2b5e" />
+          <rect x="18" y="13" width="3" height="2" fill="#3a54d6" />
+          <rect x="20" y="15" width="2" height="2" fill="#4d6bfe" />
+          {/* Soft belly & smile */}
+          <rect x="4" y="15" width="9" height="4" fill="#d9e7ff" />
+          <rect x="5" y="14" width="6" height="1" fill="#d9e7ff" />
+          <rect x="4" y="15" width="3" height="1" fill="#1b2b5e" />
+          {/* Cute pixel eye */}
+          <rect x="6" y="11" width="3" height="3" fill="#1b2b5e" />
+          <rect x="6" y="11" width="1" height="1" fill="#ffffff" />
         </svg>
       );
     case 'fox':
+      // Claude: iconic terracotta-orange Anthropic starburst
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Fox Avatar">
-          <rect x="3" y="2" width="3" height="4" fill="#d97736" />
-          <rect x="10" y="2" width="3" height="4" fill="#d97736" />
-          <rect x="4" y="3" width="1" height="2" fill="#f7d5b2" />
-          <rect x="11" y="3" width="1" height="2" fill="#f7d5b2" />
-          <rect x="3" y="5" width="10" height="8" fill="#e68940" />
-          <rect x="4" y="9" width="8" height="4" fill="#fff5e4" />
-          <rect x="5" y="7" width="2" height="2" fill="#243628" />
-          <rect x="9" y="7" width="2" height="2" fill="#243628" />
-          <rect x="7" y="10" width="2" height="1" fill="#243628" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Claude">
+          {/* Warm cream backing badge */}
+          <rect x="2" y="2" width="20" height="20" fill="#f6ece0" />
+          <rect x="2" y="1" width="20" height="1" fill="#7a3e28" />
+          <rect x="2" y="22" width="20" height="1" fill="#7a3e28" />
+          <rect x="1" y="2" width="1" height="20" fill="#7a3e28" />
+          <rect x="22" y="2" width="1" height="20" fill="#7a3e28" />
+          {/* Main vertical & horizontal terracotta rays */}
+          <rect x="11" y="3" width="2" height="18" fill="#d97757" />
+          <rect x="3" y="11" width="18" height="2" fill="#d97757" />
+          {/* Diagonal rays */}
+          <rect x="5" y="5" width="3" height="3" fill="#d97757" />
+          <rect x="7" y="7" width="3" height="3" fill="#d97757" />
+          <rect x="16" y="5" width="3" height="3" fill="#d97757" />
+          <rect x="14" y="7" width="3" height="3" fill="#d97757" />
+          <rect x="5" y="16" width="3" height="3" fill="#d97757" />
+          <rect x="7" y="14" width="3" height="3" fill="#d97757" />
+          <rect x="16" y="16" width="3" height="3" fill="#d97757" />
+          <rect x="14" y="14" width="3" height="3" fill="#d97757" />
+          {/* Extra offset sparkles like Claude's asymmetric burst */}
+          <rect x="8" y="4" width="2" height="4" fill="#e58c6c" />
+          <rect x="14" y="16" width="2" height="4" fill="#e58c6c" />
+          <rect x="4" y="14" width="4" height="2" fill="#e58c6c" />
+          <rect x="16" y="8" width="4" height="2" fill="#e58c6c" />
+          {/* Warm center core */}
+          <rect x="9" y="9" width="6" height="6" fill="#d97757" />
+          <rect x="10" y="10" width="4" height="4" fill="#c96240" />
+          <rect x="11" y="11" width="2" height="2" fill="#fff4e6" />
         </svg>
       );
     case 'bot':
+      // ChatGPT / OpenAI: emerald-teal pixel hexagonal knot emblem
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Bot Avatar">
-          <rect x="7" y="1" width="2" height="3" fill="#243628" />
-          <rect x="6" y="1" width="4" height="1" fill="#f5ce54" />
-          <rect x="3" y="4" width="10" height="9" fill="#46996a" />
-          <rect x="2" y="6" width="1" height="4" fill="#243628" />
-          <rect x="13" y="6" width="1" height="4" fill="#243628" />
-          <rect x="4" y="6" width="8" height="4" fill="#243628" />
-          <rect x="5" y="7" width="2" height="2" fill="#9cf2ba" />
-          <rect x="9" y="7" width="2" height="2" fill="#9cf2ba" />
-          <rect x="6" y="11" width="4" height="1" fill="#d7f7df" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="GPT">
+          {/* Emerald rounded pixel tile */}
+          <rect x="3" y="2" width="18" height="20" fill="#10a37f" />
+          <rect x="2" y="3" width="20" height="18" fill="#10a37f" />
+          <rect x="3" y="1" width="18" height="1" fill="#0b5442" />
+          <rect x="3" y="22" width="18" height="1" fill="#0b5442" />
+          <rect x="1" y="3" width="1" height="18" fill="#0b5442" />
+          <rect x="22" y="3" width="1" height="18" fill="#0b5442" />
+          {/* Subtle top-left gloss */}
+          <rect x="4" y="3" width="16" height="1" fill="#2cc29c" />
+          {/* White OpenAI interlocking rosette (6 pixel loops around hex core) */}
+          <rect x="8" y="5" width="7" height="2" fill="#ffffff" />
+          <rect x="14" y="6" width="4" height="2" fill="#ffffff" />
+          <rect x="16" y="8" width="2" height="6" fill="#ffffff" />
+          <rect x="15" y="13" width="3" height="4" fill="#ffffff" />
+          <rect x="10" y="17" width="6" height="2" fill="#ffffff" />
+          <rect x="6" y="16" width="5" height="2" fill="#ffffff" />
+          <rect x="6" y="10" width="2" height="6" fill="#ffffff" />
+          <rect x="6" y="7" width="3" height="4" fill="#ffffff" />
+          {/* Inner interlocking spokes */}
+          <rect x="9" y="7" width="2" height="5" fill="#ffffff" />
+          <rect x="11" y="8" width="5" height="2" fill="#ffffff" />
+          <rect x="13" y="11" width="2" height="6" fill="#ffffff" />
+          <rect x="8" y="14" width="6" height="2" fill="#ffffff" />
+          {/* Hex center cutout */}
+          <rect x="10" y="10" width="4" height="4" fill="#10a37f" />
         </svg>
       );
     case 'star':
+      // Gemini: iconic blue-violet 4-point diamond star
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Star Avatar">
-          <rect x="7" y="1" width="2" height="14" fill="#8257c9" />
-          <rect x="1" y="7" width="14" height="2" fill="#8257c9" />
-          <rect x="4" y="4" width="8" height="8" fill="#9b72de" />
-          <rect x="5" y="5" width="6" height="6" fill="#c7a9f7" />
-          <rect x="6" y="7" width="1" height="2" fill="#243628" />
-          <rect x="9" y="7" width="1" height="2" fill="#243628" />
-          <rect x="7" y="9" width="2" height="1" fill="#243628" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Gemini">
+          {/* Clean light-blue starlight backdrop */}
+          <rect x="2" y="2" width="20" height="20" fill="#eef2ff" />
+          <rect x="2" y="1" width="20" height="1" fill="#323b7a" />
+          <rect x="2" y="22" width="20" height="1" fill="#323b7a" />
+          <rect x="1" y="2" width="1" height="20" fill="#323b7a" />
+          <rect x="22" y="2" width="1" height="20" fill="#323b7a" />
+          {/* Vertical tips */}
+          <rect x="11" y="3" width="2" height="3" fill="#4285f4" />
+          <rect x="10" y="6" width="4" height="2" fill="#547bf7" />
+          <rect x="10" y="16" width="4" height="2" fill="#9063f7" />
+          <rect x="11" y="18" width="2" height="3" fill="#a855f7" />
+          {/* Horizontal tips */}
+          <rect x="3" y="11" width="3" height="2" fill="#4285f4" />
+          <rect x="6" y="10" width="2" height="4" fill="#5a76f6" />
+          <rect x="16" y="10" width="2" height="4" fill="#8e62f7" />
+          <rect x="18" y="11" width="3" height="2" fill="#a855f7" />
+          {/* Curved center diamond gradient */}
+          <rect x="8" y="8" width="8" height="8" fill="#6f6cf7" />
+          <rect x="8" y="8" width="4" height="4" fill="#4f83f6" />
+          <rect x="12" y="12" width="4" height="4" fill="#9a5cf7" />
+          <rect x="10" y="10" width="4" height="4" fill="#c7d8ff" />
+          <rect x="11" y="11" width="2" height="2" fill="#ffffff" />
+          {/* Companion mini sparkle */}
+          <rect x="18" y="5" width="1" height="3" fill="#4285f4" />
+          <rect x="17" y="6" width="3" height="1" fill="#4285f4" />
         </svg>
       );
     case 'bean':
+      // Doubao: iconic bob-haired cheerful girl portrait in blue top
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Bean Avatar">
-          <rect x="4" y="3" width="8" height="10" fill="#e8c884" />
-          <rect x="3" y="5" width="10" height="6" fill="#f2d79a" />
-          <rect x="5" y="4" width="3" height="2" fill="#fff3d1" />
-          <rect x="5" y="7" width="2" height="2" fill="#243628" />
-          <rect x="9" y="7" width="2" height="2" fill="#243628" />
-          <rect x="4" y="9" width="2" height="1" fill="#e38176" />
-          <rect x="10" y="9" width="2" height="1" fill="#e38176" />
-          <rect x="7" y="10" width="2" height="1" fill="#243628" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Doubao">
+          {/* Sky backdrop */}
+          <rect x="2" y="2" width="20" height="20" fill="#e6f2ff" />
+          <rect x="2" y="1" width="20" height="1" fill="#2c3e59" />
+          <rect x="2" y="22" width="20" height="1" fill="#2c3e59" />
+          <rect x="1" y="2" width="1" height="20" fill="#2c3e59" />
+          <rect x="22" y="2" width="1" height="20" fill="#2c3e59" />
+          {/* Dark-brown bob hair back & crown */}
+          <rect x="6" y="3" width="12" height="4" fill="#3e2a24" />
+          <rect x="5" y="5" width="14" height="10" fill="#3e2a24" />
+          <rect x="4" y="8" width="16" height="8" fill="#4d352d" />
+          <rect x="8" y="4" width="6" height="1" fill="#6e4e43" />
+          {/* Face */}
+          <rect x="7" y="8" width="10" height="9" fill="#fde0c2" />
+          <rect x="8" y="16" width="8" height="2" fill="#fde0c2" />
+          {/* Bangs */}
+          <rect x="7" y="7" width="4" height="3" fill="#3e2a24" />
+          <rect x="11" y="7" width="3" height="2" fill="#3e2a24" />
+          <rect x="14" y="7" width="3" height="3" fill="#3e2a24" />
+          {/* Cheerful big eyes */}
+          <rect x="8" y="11" width="2" height="3" fill="#243040" />
+          <rect x="8" y="11" width="1" height="1" fill="#ffffff" />
+          <rect x="14" y="11" width="2" height="3" fill="#243040" />
+          <rect x="14" y="11" width="1" height="1" fill="#ffffff" />
+          {/* Rosy cheeks & smile */}
+          <rect x="7" y="14" width="2" height="1" fill="#f59894" />
+          <rect x="15" y="14" width="2" height="1" fill="#f59894" />
+          <rect x="10" y="15" width="4" height="1" fill="#c95b54" />
+          {/* Signature Doubao blue collar / sweater */}
+          <rect x="5" y="18" width="14" height="4" fill="#3b82f6" />
+          <rect x="9" y="18" width="6" height="2" fill="#ffffff" />
+          <rect x="10" y="18" width="4" height="1" fill="#fde0c2" />
         </svg>
       );
     case 'slime':
     default:
+      // Kimi / Moonshot: iconic deep space navy + crisp moon & cyan star
       return (
-        <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Slime Avatar">
-          <rect x="5" y="4" width="6" height="2" fill="#5eb870" />
-          <rect x="3" y="6" width="10" height="6" fill="#5eb870" />
-          <rect x="2" y="9" width="12" height="4" fill="#469658" />
-          <rect x="4" y="6" width="2" height="2" fill="#b4f0be" />
-          <rect x="5" y="8" width="2" height="2" fill="#243628" />
-          <rect x="9" y="8" width="2" height="2" fill="#243628" />
+        <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Kimi">
+          {/* Deep midnight space badge */}
+          <rect x="2" y="2" width="20" height="20" fill="#13192e" />
+          <rect x="2" y="1" width="20" height="1" fill="#090d1a" />
+          <rect x="2" y="22" width="20" height="1" fill="#090d1a" />
+          <rect x="1" y="2" width="1" height="20" fill="#090d1a" />
+          <rect x="22" y="2" width="1" height="20" fill="#090d1a" />
+          {/* Bright white crescent moon */}
+          <rect x="8" y="5" width="7" height="2" fill="#f5f8ff" />
+          <rect x="6" y="7" width="4" height="2" fill="#f5f8ff" />
+          <rect x="5" y="9" width="4" height="6" fill="#f5f8ff" />
+          <rect x="6" y="15" width="4" height="2" fill="#f5f8ff" />
+          <rect x="8" y="17" width="7" height="2" fill="#f5f8ff" />
+          <rect x="14" y="16" width="3" height="2" fill="#c7d8ff" />
+          <rect x="14" y="6" width="3" height="2" fill="#c7d8ff" />
+          {/* Signature cyan star accent */}
+          <rect x="16" y="9" width="2" height="6" fill="#38bdf8" />
+          <rect x="14" y="11" width="6" height="2" fill="#38bdf8" />
+          <rect x="16" y="11" width="2" height="2" fill="#e0f7ff" />
+          {/* Tiny background stars */}
+          <rect x="4" y="4" width="1" height="1" fill="#7dd3fc" />
+          <rect x="19" y="19" width="1" height="1" fill="#7dd3fc" />
         </svg>
       );
   }

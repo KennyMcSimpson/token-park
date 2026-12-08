@@ -9,12 +9,21 @@ interface Props {
   onJoined: (ticketId: string, position: number) => void;
 }
 
-const PRESETS = [
-  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
-  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-3.5-haiku' },
-  { id: 'ark', label: '火山豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k' },
+const PRESETS: { id: string; label: string; baseUrl: string; model: string; avatar: AvatarId }[] = [
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', avatar: 'whale' },
+  { id: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', avatar: 'whale' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-3.5-haiku', avatar: 'fox' },
+  { id: 'ark', label: '火山豆包', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-1-5-pro-32k', avatar: 'bean' },
 ];
+
+const AVATAR_LABELS: Record<AvatarId, string> = {
+  whale: 'DeepSeek',
+  fox: 'Claude',
+  bot: 'GPT',
+  star: 'Gemini',
+  bean: '豆包',
+  slime: 'Kimi',
+};
 
 export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined }) => {
   const [tab, setTab] = useState<'byok' | 'cli'>('byok');
@@ -104,6 +113,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
                   onClick={() => {
                     setBaseUrl(p.baseUrl);
                     setModel(p.model);
+                    setAvatar(p.avatar);
                   }}
                 >
                   {p.label}
@@ -163,10 +173,12 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, onClose, onJoined
                   <button
                     key={a}
                     type="button"
+                    title={AVATAR_LABELS[a]}
+                    aria-label={AVATAR_LABELS[a]}
                     className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
                     onClick={() => setAvatar(a)}
                   >
-                    <PixelAvatar avatar={a} size={30} />
+                    <PixelAvatar avatar={a} size={32} />
                   </button>
                 ))}
               </div>
