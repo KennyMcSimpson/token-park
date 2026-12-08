@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gomokuPlugin, xiangqiPlugin, kofPlugin } from '../src/index.js';
+import { gomokuPlugin, xiangqiPlugin, kofPlugin, tankPlugin } from '../src/index.js';
 
 describe('Gomoku Plugin', () => {
   it('detects 5-in-a-row win cleanly', () => {
@@ -51,30 +51,25 @@ describe('Xiangqi Plugin', () => {
   });
 });
 
-describe('KOF Plugin', () => {
-  it('resolves guard counter against light, throw guard-break, and clash', () => {
+describe('KOF Plugin (3-Beat Combos)', () => {
+  it('executes 3-beat combo plans, counter, throw, and clash', () => {
     let state = kofPlugin.initState();
     state.red.pos = 4;
     state.blue.pos = 5;
-    const res1 = kofPlugin.step(state, { red: 'LIGHT', blue: 'GUARD' });
-    expect(res1.nextState.red.hp).toBe(88);
-    expect(res1.nextState.blue.hp).toBe(100);
+    const res1 = kofPlugin.step(state, { red: 'LIGHT,THROW,GUARD', blue: 'GUARD,GUARD,GUARD' });
+    expect(res1.nextState.lastBeats.length).toBe(3);
+    expect(res1.nextState.red.hp).toBe(90); // Beat 0 light countered (-10)
+    expect(res1.nextState.blue.hp).toBe(84); // Beat 1 throw breaks guard (-16)
 
-    const res2 = kofPlugin.step(res1.nextState, { red: 'THROW', blue: 'GUARD' });
-    expect(res2.nextState.blue.hp).toBe(80);
-
-    // Fireball clash at distance >= 2
     const clashState = kofPlugin.initState();
-    const res3 = kofPlugin.step(clashState, { red: 'FIREBALL', blue: 'FIREBALL' });
-    expect(res3.nextState.red.hp).toBe(100);
-    expect(res3.nextState.blue.hp).toBe(100);
-    expect(res3.nextState.lastSummary?.callout).toBe('CLASH!');
+    const res2 = kofPlugin.step(clashState, { red: 'FIREBALL,GUARD,GUARD', blue: 'FIREBALL,GUARD,GUARD' });
+    expect(res2.nextState.lastBeats[0].callout).toBe('CLASH!');
   });
 
   it('runs demo bot until KO or turn limit', () => {
     let state = kofPlugin.initState();
     let winner = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 18; i++) {
       const red = kofPlugin.chooseDemoAction(state, 'red');
       const blue = kofPlugin.chooseDemoAction(state, 'blue');
       const res = kofPlugin.step(state, { red: red.action, blue: blue.action });
@@ -85,5 +80,33 @@ describe('KOF Plugin', () => {
       }
     }
     expect(winner).not.toBeNull();
+  });
+});
+
+describe('Tank Battle Plugin (1v1 & 1v1v1)', () => {
+  it('supports both 2-player and 3-player FFA starts', () => {
+    const s2 = tankPlugin.initState(['red', 'blue']);
+    expect(s2.activeSides).toEqual(['red', 'blue']);
+    expect(s2.tanks.green).toBeUndefined();
+
+    const s3 = tankPlugin.initState(['red', 'blue', 'green']);
+    expect(s3.activeSides).toEqual(['red', 'blue', 'green']);
+    expect(s3.tanks.green?.alive).toBe(true);
+  });
+
+  it('destroys brick walls and damages enemy tanks over 3-beat plans', () => {
+    const state = tankPlugin.initState(['red', 'blue', 'green']);
+    state.tanks.red!.r = 7;
+    state.tanks.red!.c = 4;
+    state.tanks.red!.dir = 'RIGHT';
+    state.tanks.blue!.r = 7;
+    state.tanks.blue!.c = 7;
+    const res = tankPlugin.step(state, {
+      red: 'FIRE,WAIT,WAIT',
+      blue: 'WAIT,WAIT,WAIT',
+      green: 'WAIT,WAIT,WAIT',
+    });
+    expect(res.nextState.tanks.blue!.hp).toBe(2);
+    expect(res.nextState.lastBeats.length).toBe(3);
   });
 });

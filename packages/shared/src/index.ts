@@ -1,4 +1,4 @@
-export type Side = 'red' | 'blue';
+export type Side = 'red' | 'blue' | 'green';
 export type AvatarId = 'whale' | 'fox' | 'bot' | 'star' | 'bean' | 'slime';
 export type DriverType = 'bot' | 'byok' | 'ws';
 export type TurnMode = 'alternating' | 'simultaneous';
@@ -28,11 +28,13 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   name: string;
   shortName: string;
   turnMode: TurnMode;
+  minPlayers?: number;
+  maxPlayers?: number;
   maxTurns: number;
   turnTimeoutMs: number;
   demoStepDelayMs: number;
-  initState(): TState;
-  getActiveSide(state: TState): Side | 'both';
+  initState(activeSides?: Side[]): TState;
+  getActiveSide(state: TState): Side | 'both' | 'all';
   getLegalActions(state: TState, side: Side): TAction[];
   serializeForLLM(state: TState, side: Side, legalActions: TAction[]): string;
   parseAction(raw: string, legalActions: TAction[]): TAction | null;
@@ -85,10 +87,12 @@ export interface ArenaSnapshot {
   matchId: string;
   turn: number;
   maxTurns: number;
-  activeSide: Side | 'both' | null;
+  activeSide: Side | 'both' | 'all' | null;
   turnDeadline: number | null;
+  maxPlayers: number;
   red: PlayerSlot | null;
   blue: PlayerSlot | null;
+  green?: PlayerSlot | null;
   queue: QueueEntry[];
   spectatorCount: number;
   matchTokens: number;

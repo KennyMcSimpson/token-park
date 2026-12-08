@@ -290,6 +290,16 @@ export const IconKof: React.FC<IconProps> = ({ size = 16 }) => (
   </svg>
 );
 
+export const IconTank: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="7" y="1" width="2" height="6" fill="#243628" />
+    <rect x="2" y="5" width="3" height="10" fill="#243628" />
+    <rect x="11" y="5" width="3" height="10" fill="#243628" />
+    <rect x="4" y="6" width="8" height="8" fill="#d4a72c" stroke="#243628" strokeWidth="1.2" />
+    <rect x="6" y="8" width="4" height="4" fill="#ffe680" />
+  </svg>
+);
+
 export const IconTrophy: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     <rect x="4" y="2" width="8" height="6" fill="#f5ce54" stroke="#243628" strokeWidth="1.5" />
@@ -376,5 +386,6 @@ export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, 
   if (gameId === 'gomoku') return <IconGomoku size={size} />;
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;
   if (gameId === 'kof') return <IconKof size={size} />;
+  if (gameId === 'tank') return <IconTank size={size} />;
   return <IconSword size={size} />;
 };

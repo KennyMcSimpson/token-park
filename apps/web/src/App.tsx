@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { ArenaSnapshot, GlobalStats } from '@token-park/shared';
-import type { GomokuState, KofState, XiangqiState } from '@token-park/games';
+import type { GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
   IconCoin,
@@ -22,9 +22,10 @@ import { sfx } from './utils/sfx';
 import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
+import { TankCanvas } from './components/TankCanvas';
 import { JoinModal } from './components/JoinModal';
 
-type ViewMode = 'lobby' | 'leaderboard' | 'gomoku' | 'xiangqi' | 'kof';
+type ViewMode = 'lobby' | 'leaderboard' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -49,6 +50,9 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
   }
   if (arena.gameId === 'kof') {
     return <KofCanvas state={arena.boardState as KofState} compact={compact} />;
+  }
+  if (arena.gameId === 'tank') {
+    return <TankCanvas state={arena.boardState as TankState} compact={compact} />;
   }
   return null;
 }
@@ -98,7 +102,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!socket) return;
-    if (view === 'gomoku' || view === 'xiangqi' || view === 'kof') {
+    if (view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') {
       socket.emit('watch:arena', view);
     } else {
       socket.emit('watch:lobby');
@@ -106,11 +110,14 @@ export const App: React.FC = () => {
   }, [socket, view]);
 
   const arenaList = useMemo(() => {
-    const order = ['gomoku', 'xiangqi', 'kof'];
+    const order = ['gomoku', 'xiangqi', 'kof', 'tank'];
     return order.map((id) => arenas[id]).filter(Boolean);
   }, [arenas]);
 
-  const activeArena = view === 'gomoku' || view === 'xiangqi' || view === 'kof' ? arenas[view] : arenaList[0];
+  const activeArena =
+    view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank'
+      ? arenas[view]
+      : arenaList[0];
 
   const latestSpeech = useMemo(() => {
     const source = activeArena?.commentary ?? [];
@@ -120,13 +127,13 @@ export const App: React.FC = () => {
     return null;
   }, [activeArena]);
 
-  const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0);
+  const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0) + (a.green ? 1 : 0);
 
   const phaseLabel = (a: ArenaSnapshot) => {
-    if (a.phase === 'playing') return '对战中';
+    if (a.phase === 'playing') return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
     if (a.phase === 'settling') return '结算中';
     const n = seatedCount(a);
-    return n === 0 ? '虚位以待' : '1/2 缺对手';
+    return n === 0 ? '虚位以待' : `${n}/${a.maxPlayers} 待开战`;
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
   const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length + seatedCount(a), 0);
@@ -318,6 +325,15 @@ export const App: React.FC = () => {
                           {a.blue && <PixelAvatar avatar={a.blue.avatar} size={20} />}
                           {a.blue?.name ?? '蓝方空位'}
                         </span>
+                        {a.maxPlayers >= 3 && (
+                          <>
+                            <span style={{ fontWeight: 700 }}>VS</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: a.green ? '#997316' : '#6c7c6f', fontWeight: 700 }}>
+                              {a.green && <PixelAvatar avatar={a.green.avatar} size={20} />}
+                              {a.green?.name ?? '金方空位'}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       <div className="lobby-footer">
@@ -390,7 +406,7 @@ export const App: React.FC = () => {
             </>
           )}
 
-          {(view === 'gomoku' || view === 'xiangqi' || view === 'kof') && activeArena && (
+          {(view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') && activeArena && (
             <>
               <div className="versus-bar">
                 {activeArena.red ? (
@@ -427,7 +443,7 @@ export const App: React.FC = () => {
                 )}
 
                 <div className="vs-center">
-                  <span>{activeArena.phase === 'waiting' ? `${seatedCount(activeArena)}/2` : `R${activeArena.turn}`}</span>
+                  <span>{activeArena.phase === 'waiting' ? `${seatedCount(activeArena)}/${activeArena.maxPlayers}` : `R${activeArena.turn}`}</span>
                   <span>{formatTokens(activeArena.matchTokens)}</span>
                 </div>
 
@@ -465,6 +481,34 @@ export const App: React.FC = () => {
                 )}
               </div>
 
+              {activeArena.maxPlayers >= 3 && (
+                <div
+                  className="fighter-pill"
+                  style={{
+                    borderLeft: '6px solid #d4a72c',
+                    background: activeArena.green ? '#fcf6df' : '#f7f2df',
+                    borderStyle: activeArena.green ? 'solid' : 'dashed',
+                    cursor: activeArena.green ? 'default' : 'pointer',
+                  }}
+                  onClick={() => !activeArena.green && setJoinTarget(activeArena.gameId)}
+                >
+                  {activeArena.green ? (
+                    <>
+                      <PixelAvatar avatar={activeArena.green.avatar} size={28} />
+                      <div className="fighter-text">
+                        <div className="fighter-name">{activeArena.green.name}</div>
+                        <div className="fighter-sub">{activeArena.green.modelLabel}</div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="fighter-text" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span className="fighter-name" style={{ color: '#8a7228' }}>第三席位（满 2 人即开战，3 人自动 1v1v1）</span>
+                      <span className="fighter-sub">点击加入</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="stage-frame">
                 {renderStageCanvas(activeArena, false)}
                 {activeArena.phase === 'waiting' && (
@@ -497,7 +541,9 @@ export const App: React.FC = () => {
                           ? '平局'
                           : activeArena.winner === 'red'
                             ? `${activeArena.red?.name ?? '红方'} 获胜`
-                            : `${activeArena.blue?.name ?? '蓝方'} 获胜`}
+                            : activeArena.winner === 'blue'
+                              ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
+                              : `${activeArena.green?.name ?? '金方'} 获胜`}
                       </div>
                       <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
                     </div>

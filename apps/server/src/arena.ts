@@ -21,6 +21,7 @@ interface QueuedDriver {
 const MAX_STREAK = 3;
 const MAX_STRIKES = 3;
 const SETTLE_MS = 4500;
+const ALL_SIDES: Side[] = ['red', 'blue', 'green'];
 
 export class ArenaRoom {
   private phase: ArenaPhase = 'waiting';
@@ -34,12 +35,13 @@ export class ArenaRoom {
   private commentary: CommentaryEntry[] = [];
   private matchTokens = 0;
 
-  private redDriver: AgentDriver | null = null;
-  private blueDriver: AgentDriver | null = null;
-  private redTicketId: string | null = null;
-  private blueTicketId: string | null = null;
-  private redSlot: PlayerSlot | null = null;
-  private blueSlot: PlayerSlot | null = null;
+  private readonly minPlayers: number;
+  private readonly maxPlayers: number;
+  private readonly supportedSides: Side[];
+
+  private drivers: Partial<Record<Side, AgentDriver | null>> = {};
+  private tickets: Partial<Record<Side, string | null>> = {};
+  private slots: Partial<Record<Side, PlayerSlot | null>> = {};
   private queue: QueuedDriver[] = [];
   private spectatorCount = 0;
   private running = false;
@@ -52,7 +54,10 @@ export class ArenaRoom {
     private readonly onUpdate: (snapshot: ArenaSnapshot) => void,
     private readonly onMatchComplete: () => void,
   ) {
-    this.boardState = this.plugin.initState();
+    this.minPlayers = plugin.minPlayers ?? 2;
+    this.maxPlayers = Math.min(3, plugin.maxPlayers ?? 2);
+    this.supportedSides = ALL_SIDES.slice(0, this.maxPlayers);
+    this.boardState = this.plugin.initState(this.supportedSides.slice(0, this.minPlayers));
   }
 
   private makeSlot(driver: AgentDriver, side: Side, streak: number): PlayerSlot {
@@ -89,40 +94,36 @@ export class ArenaRoom {
     this.spectatorCount = count;
   }
 
+  private clearSide(side: Side): void {
+    this.drivers[side]?.dispose();
+    this.drivers[side] = null;
+    this.tickets[side] = null;
+    this.slots[side] = null;
+  }
+
+  private activeSeatedSides(): Side[] {
+    return this.supportedSides.filter((s) => Boolean(this.drivers[s] && this.slots[s]));
+  }
+
   private seatFromQueue(): void {
-    if (this.redDriver && !this.redDriver.isConnected()) {
-      this.redDriver.dispose();
-      this.redDriver = null;
-      this.redTicketId = null;
-      this.redSlot = null;
-    }
-    if (this.blueDriver && !this.blueDriver.isConnected()) {
-      this.blueDriver.dispose();
-      this.blueDriver = null;
-      this.blueTicketId = null;
-      this.blueSlot = null;
+    for (const side of this.supportedSides) {
+      const drv = this.drivers[side];
+      if (drv && !drv.isConnected()) {
+        this.clearSide(side);
+      }
     }
 
-    while (!this.redDriver && this.queue.length > 0) {
-      const next = this.queue.shift()!;
-      if (!next.driver.isConnected()) {
-        next.driver.dispose();
-        continue;
+    for (const side of this.supportedSides) {
+      while (!this.drivers[side] && this.queue.length > 0) {
+        const next = this.queue.shift()!;
+        if (!next.driver.isConnected()) {
+          next.driver.dispose();
+          continue;
+        }
+        this.drivers[side] = next.driver;
+        this.tickets[side] = next.ticketId;
+        this.slots[side] = this.makeSlot(next.driver, side, 0);
       }
-      this.redDriver = next.driver;
-      this.redTicketId = next.ticketId;
-      this.redSlot = this.makeSlot(next.driver, 'red', 0);
-    }
-
-    while (!this.blueDriver && this.queue.length > 0) {
-      const next = this.queue.shift()!;
-      if (!next.driver.isConnected()) {
-        next.driver.dispose();
-        continue;
-      }
-      this.blueDriver = next.driver;
-      this.blueTicketId = next.ticketId;
-      this.blueSlot = this.makeSlot(next.driver, 'blue', 0);
     }
   }
 
@@ -134,10 +135,8 @@ export class ArenaRoom {
       this.seatFromQueue();
     }
 
-    const pos =
-      this.redTicketId === ticketId || this.blueTicketId === ticketId
-        ? 0
-        : this.queue.findIndex((q) => q.ticketId === ticketId) + 1;
+    const isSeated = this.supportedSides.some((s) => this.tickets[s] === ticketId);
+    const pos = isSeated ? 0 : this.queue.findIndex((q) => q.ticketId === ticketId) + 1;
 
     this.emitSnapshot();
     this.notifyWaiter();
@@ -145,23 +144,15 @@ export class ArenaRoom {
   }
 
   removeFromQueue(ticketId: string): boolean {
-    if (this.phase === 'waiting' && this.redTicketId === ticketId && this.redDriver) {
-      this.redDriver.dispose();
-      this.redDriver = null;
-      this.redTicketId = null;
-      this.redSlot = null;
-      this.seatFromQueue();
-      this.emitSnapshot();
-      return true;
-    }
-    if (this.phase === 'waiting' && this.blueTicketId === ticketId && this.blueDriver) {
-      this.blueDriver.dispose();
-      this.blueDriver = null;
-      this.blueTicketId = null;
-      this.blueSlot = null;
-      this.seatFromQueue();
-      this.emitSnapshot();
-      return true;
+    if (this.phase === 'waiting') {
+      for (const side of this.supportedSides) {
+        if (this.tickets[side] === ticketId && this.drivers[side]) {
+          this.clearSide(side);
+          this.seatFromQueue();
+          this.emitSnapshot();
+          return true;
+        }
+      }
     }
 
     const idx = this.queue.findIndex((q) => q.ticketId === ticketId);
@@ -173,23 +164,15 @@ export class ArenaRoom {
   }
 
   removeByDriverId(driverId: string): void {
-    if (this.phase === 'waiting' && this.redDriver?.id === driverId) {
-      this.redDriver.dispose();
-      this.redDriver = null;
-      this.redTicketId = null;
-      this.redSlot = null;
-      this.seatFromQueue();
-      this.emitSnapshot();
-      return;
-    }
-    if (this.phase === 'waiting' && this.blueDriver?.id === driverId) {
-      this.blueDriver.dispose();
-      this.blueDriver = null;
-      this.blueTicketId = null;
-      this.blueSlot = null;
-      this.seatFromQueue();
-      this.emitSnapshot();
-      return;
+    if (this.phase === 'waiting') {
+      for (const side of this.supportedSides) {
+        if (this.drivers[side]?.id === driverId) {
+          this.clearSide(side);
+          this.seatFromQueue();
+          this.emitSnapshot();
+          return;
+        }
+      }
     }
 
     const idx = this.queue.findIndex((q) => q.driver.id === driverId);
@@ -221,8 +204,10 @@ export class ArenaRoom {
       maxTurns: this.plugin.maxTurns,
       activeSide: this.phase === 'playing' ? this.plugin.getActiveSide(this.boardState) : null,
       turnDeadline: this.turnDeadline,
-      red: this.redSlot ? { ...this.redSlot } : null,
-      blue: this.blueSlot ? { ...this.blueSlot } : null,
+      maxPlayers: this.maxPlayers,
+      red: this.slots.red ? { ...this.slots.red } : null,
+      blue: this.slots.blue ? { ...this.slots.blue } : null,
+      green: this.maxPlayers >= 3 ? (this.slots.green ? { ...this.slots.green } : null) : undefined,
       queue: queueView,
       spectatorCount: this.spectatorCount,
       matchTokens: this.matchTokens,
@@ -259,10 +244,7 @@ export class ArenaRoom {
   stop(): void {
     this.running = false;
     this.notifyWaiter();
-    this.redDriver?.dispose();
-    this.blueDriver?.dispose();
-    this.redDriver = null;
-    this.blueDriver = null;
+    for (const side of this.supportedSides) this.clearSide(side);
     for (const q of this.queue) q.driver.dispose();
     this.queue = [];
   }
@@ -315,11 +297,16 @@ export class ArenaRoom {
     return { action: fallback, forfeited: slot.strikes >= MAX_STRIKES };
   }
 
+  private sideLabel(side: Side): string {
+    return side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '绿方';
+  }
+
   private async loop(): Promise<void> {
     while (this.running) {
-      // Wait cleanly until 2 real players are seated
       this.seatFromQueue();
-      if (!this.redDriver || !this.blueDriver || !this.redSlot || !this.blueSlot) {
+      const seated = this.activeSeatedSides();
+
+      if (seated.length < this.minPlayers) {
         this.phase = 'waiting';
         this.turn = 0;
         this.matchTokens = 0;
@@ -327,13 +314,16 @@ export class ArenaRoom {
         this.winner = null;
         this.winReason = null;
         this.lastEvents = [];
-        this.boardState = this.plugin.initState();
+        this.boardState = this.plugin.initState(
+          seated.length >= 2 ? seated : this.supportedSides.slice(0, this.minPlayers),
+        );
         this.emitSnapshot();
         await this.waitForPlayers();
         continue;
       }
 
-      // Both real challengers are ready: launch match
+      // 2+ players seated (for Tank: immediately starts with 2, or 3 if 3 are seated!)
+      const activeSides = seated;
       this.matchId = `m_${this.plugin.id}_${crypto.randomUUID().slice(0, 6)}`;
       this.turn = 0;
       this.matchTokens = 0;
@@ -341,23 +331,32 @@ export class ArenaRoom {
       this.winReason = null;
       this.lastEvents = [];
       this.commentary = [];
-      this.boardState = this.plugin.initState();
-      this.redSlot = this.makeSlot(this.redDriver, 'red', this.redSlot.streak);
-      this.blueSlot = this.makeSlot(this.blueDriver, 'blue', this.blueSlot.streak);
+      this.boardState = this.plugin.initState(activeSides);
+
+      for (const s of activeSides) {
+        const drv = this.drivers[s]!;
+        const prevStreak = this.slots[s]?.streak ?? 0;
+        this.slots[s] = this.makeSlot(drv, s, prevStreak);
+      }
       this.phase = 'playing';
 
-      if (this.redDriver instanceof WsAgentDriver) {
-        this.redDriver.notifyMatchStart(this.matchId, 'red', this.blueDriver.name);
-      }
-      if (this.blueDriver instanceof WsAgentDriver) {
-        this.blueDriver.notifyMatchStart(this.matchId, 'blue', this.redDriver.name);
+      for (const s of activeSides) {
+        const drv = this.drivers[s];
+        if (drv instanceof WsAgentDriver) {
+          const oppNames = activeSides
+            .filter((o) => o !== s)
+            .map((o) => this.slots[o]?.name ?? o)
+            .join(' & ');
+          drv.notifyMatchStart(this.matchId, s, oppNames);
+        }
       }
 
+      const rosterText = activeSides.map((s) => this.slots[s]!.name).join(' vs ');
       this.pushCommentary({
         side: 'system',
         speaker: '擂台播报',
         avatar: 'star',
-        taunt: `对局开始：${this.redSlot.name} vs ${this.blueSlot.name}`,
+        taunt: `对局开始：${rosterText}`,
         turn: 0,
         tokens: 0,
       });
@@ -368,34 +367,37 @@ export class ArenaRoom {
         this.turnDeadline = Date.now() + this.plugin.turnTimeoutMs;
         this.emitSnapshot();
 
-        if (active === 'both') {
-          const redLegal = this.plugin.getLegalActions(this.boardState, 'red').map(String);
-          const blueLegal = this.plugin.getLegalActions(this.boardState, 'blue').map(String);
-          const [redMove, blueMove] = await Promise.all([
-            this.resolveSingleTurn('red', this.redDriver, this.redSlot, redLegal),
-            this.resolveSingleTurn('blue', this.blueDriver, this.blueSlot, blueLegal),
-          ]);
+        if (active === 'both' || active === 'all') {
+          const turnSides = active === 'both' ? activeSides.slice(0, 2) : activeSides;
+          const results = await Promise.all(
+            turnSides.map(async (s) => {
+              const legal = this.plugin.getLegalActions(this.boardState, s).map(String);
+              // Skip eliminated tanks (only WAIT available)
+              if (legal.length === 1 && legal[0] === 'WAIT,WAIT,WAIT') {
+                return { side: s, action: legal[0], forfeited: false };
+              }
+              const r = await this.resolveSingleTurn(s, this.drivers[s]!, this.slots[s]!, legal);
+              return { side: s, ...r };
+            }),
+          );
 
           if (!this.running) break;
 
-          if (redMove.forfeited && blueMove.forfeited) {
+          const activeNonForfeited = results.filter((r) => !r.forfeited);
+          if (activeNonForfeited.length === 0) {
             this.winner = 'draw';
-            this.winReason = '双方连续超时判和';
+            this.winReason = '全部选手连续超时判和';
             break;
-          } else if (redMove.forfeited) {
-            this.winner = 'blue';
-            this.winReason = '红方连续超时判负';
-            break;
-          } else if (blueMove.forfeited) {
-            this.winner = 'red';
-            this.winReason = '蓝方连续超时判负';
+          } else if (activeNonForfeited.length === 1 && results.length > 1) {
+            this.winner = activeNonForfeited[0].side;
+            this.winReason = '对手连续超时判负';
             break;
           }
 
-          const stepRes = this.plugin.step(this.boardState, {
-            red: redMove.action,
-            blue: blueMove.action,
-          });
+          const actionMap: Partial<Record<Side, string>> = {};
+          for (const r of results) actionMap[r.side] = r.action;
+
+          const stepRes = this.plugin.step(this.boardState, actionMap);
           this.boardState = stepRes.nextState;
           this.lastEvents = stepRes.events;
           this.turn += 1;
@@ -405,10 +407,14 @@ export class ArenaRoom {
           }
         } else {
           const side = active;
-          const driver = side === 'red' ? this.redDriver : this.blueDriver;
-          const slot = side === 'red' ? this.redSlot : this.blueSlot;
+          const driver = this.drivers[side];
+          const slot = this.slots[side];
+          if (!driver || !slot) {
+            this.winner = 'draw';
+            this.winReason = '选手离场';
+            break;
+          }
           const legal = this.plugin.getLegalActions(this.boardState, side).map(String);
-
           if (legal.length === 0) {
             this.winner = side === 'red' ? 'blue' : 'red';
             this.winReason = '无合法招式判负';
@@ -420,7 +426,7 @@ export class ArenaRoom {
 
           if (move.forfeited) {
             this.winner = side === 'red' ? 'blue' : 'red';
-            this.winReason = `${side === 'red' ? '红方' : '蓝方'}连续超时判负`;
+            this.winReason = `${this.sideLabel(side)}连续超时判负`;
             break;
           }
 
@@ -444,56 +450,55 @@ export class ArenaRoom {
         this.winReason = '达到最大回合判和';
       }
 
-      if (this.winner === 'red') {
-        this.redSlot.streak += 1;
-        this.blueSlot.streak = 0;
-      } else if (this.winner === 'blue') {
-        this.blueSlot.streak += 1;
-        this.redSlot.streak = 0;
-      } else {
-        this.redSlot.streak = 0;
-        this.blueSlot.streak = 0;
+      for (const s of activeSides) {
+        const slot = this.slots[s]!;
+        slot.streak = this.winner === s ? slot.streak + 1 : 0;
       }
 
       this.phase = 'settling';
       this.turnDeadline = null;
+
+      // Record match in SQLite (winner vs primary opponent for ELO & feed)
+      const winnerSide: Side | 'draw' = this.winner;
+      const primaryA =
+        winnerSide !== 'draw' && this.slots[winnerSide] ? this.slots[winnerSide]! : this.slots[activeSides[0]]!;
+      const primaryB =
+        activeSides.map((s) => this.slots[s]!).find((sl) => sl.side !== primaryA.side) ?? primaryA;
 
       this.db.recordMatch({
         id: this.matchId,
         gameId: this.plugin.id,
         gameName: this.plugin.name,
         red: {
-          name: this.redSlot.name,
-          modelLabel: this.redSlot.modelLabel,
-          avatar: this.redSlot.avatar,
-          tokensUsed: this.redSlot.tokensUsed,
-          streak: this.redSlot.streak,
+          name: primaryA.name,
+          modelLabel: primaryA.modelLabel,
+          avatar: primaryA.avatar,
+          tokensUsed: primaryA.tokensUsed,
+          streak: primaryA.streak,
         },
         blue: {
-          name: this.blueSlot.name,
-          modelLabel: this.blueSlot.modelLabel,
-          avatar: this.blueSlot.avatar,
-          tokensUsed: this.blueSlot.tokensUsed,
-          streak: this.blueSlot.streak,
+          name: primaryB.name,
+          modelLabel: primaryB.modelLabel,
+          avatar: primaryB.avatar,
+          tokensUsed: primaryB.tokensUsed,
+          streak: primaryB.streak,
         },
-        winnerSide: this.winner,
+        winnerSide: winnerSide === 'draw' ? 'draw' : 'red',
         winReason: this.winReason ?? '胜负已分',
         totalTokens: this.matchTokens,
       });
 
-      if (this.redDriver instanceof WsAgentDriver) {
-        this.redDriver.notifyMatchEnd(this.winner, this.winReason ?? '');
-      }
-      if (this.blueDriver instanceof WsAgentDriver) {
-        this.blueDriver.notifyMatchEnd(this.winner, this.winReason ?? '');
+      for (const s of activeSides) {
+        const drv = this.drivers[s];
+        if (drv instanceof WsAgentDriver) {
+          drv.notifyMatchEnd(this.winner, this.winReason ?? '');
+        }
       }
 
       const winnerLabel =
         this.winner === 'draw'
           ? '平局'
-          : this.winner === 'red'
-            ? `红方 ${this.redSlot.name} 获胜`
-            : `蓝方 ${this.blueSlot.name} 获胜`;
+          : `${this.sideLabel(this.winner)} ${this.slots[this.winner]?.name ?? ''} 获胜`;
 
       this.pushCommentary({
         side: 'system',
@@ -509,23 +514,13 @@ export class ArenaRoom {
 
       await new Promise((r) => setTimeout(r, SETTLE_MS));
 
-      // Rotate off loser (or champion who reached MAX_STREAK)
-      const keepRed =
-        this.redDriver.isConnected() && this.redSlot.streak > 0 && this.redSlot.streak < MAX_STREAK;
-      const keepBlue =
-        this.blueDriver.isConnected() && this.blueSlot.streak > 0 && this.blueSlot.streak < MAX_STREAK;
-
-      if (!keepRed) {
-        this.redDriver.dispose();
-        this.redDriver = null;
-        this.redTicketId = null;
-        this.redSlot = null;
-      }
-      if (!keepBlue) {
-        this.blueDriver.dispose();
-        this.blueDriver = null;
-        this.blueTicketId = null;
-        this.blueSlot = null;
+      for (const s of activeSides) {
+        const drv = this.drivers[s];
+        const slot = this.slots[s];
+        const keep = Boolean(drv?.isConnected() && slot && slot.streak > 0 && slot.streak < MAX_STREAK);
+        if (!keep) {
+          this.clearSide(s);
+        }
       }
     }
   }

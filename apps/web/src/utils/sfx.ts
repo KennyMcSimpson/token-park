@@ -169,6 +169,28 @@ class RetroSfxEngine {
     this.playTone(784, 784, 0.1, 'square', 0.12, 0.2);
     this.playTone(1046, 1046, 0.22, 'square', 0.14, 0.3);
   }
+
+  // === Pixel Tank Battle SFX ===
+  tankFire(): void {
+    this.playNoise(0.09, 1000, 0.2);
+    this.playTone(260, 75, 0.11, 'square', 0.15);
+  }
+
+  tankBrick(): void {
+    this.playNoise(0.11, 1600, 0.2);
+    this.playTone(190, 65, 0.1, 'triangle', 0.14);
+  }
+
+  tankRicochet(): void {
+    this.playTone(1450, 2200, 0.09, 'square', 0.12);
+    this.playTone(1800, 920, 0.1, 'triangle', 0.1, 0.03);
+  }
+
+  tankExplode(): void {
+    this.playNoise(0.32, 520, 0.3);
+    this.playTone(140, 32, 0.34, 'sawtooth', 0.25);
+    this.playNoise(0.2, 1100, 0.16, 0.08);
+  }
 }
 
 export const sfx = new RetroSfxEngine();
