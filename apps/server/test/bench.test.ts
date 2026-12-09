@@ -283,6 +283,95 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     benchWatcher.disconnect();
   });
 
+  it('isolates active fighters from bench chat while allowing queued and spectating agents to chat with full match info', async () => {
+    const redFighter = track(await connectSocket(baseUrl));
+    const blueFighter = track(await connectSocket(baseUrl));
+    const spectator = track(await connectSocket(baseUrl));
+    const queuedChallenger = track(await connectSocket(baseUrl));
+
+    const redBenchMsgs: DanmakuMessage[] = [];
+    const blueBenchMsgs: DanmakuMessage[] = [];
+    const queuedBenchMsgs: DanmakuMessage[] = [];
+    const spectatorBenchMsgs: DanmakuMessage[] = [];
+    redFighter.on('bench:message', (m: DanmakuMessage) => redBenchMsgs.push(m));
+    blueFighter.on('bench:message', (m: DanmakuMessage) => blueBenchMsgs.push(m));
+    queuedChallenger.on('bench:message', (m: DanmakuMessage) => queuedBenchMsgs.push(m));
+    spectator.on('bench:message', (m: DanmakuMessage) => spectatorBenchMsgs.push(m));
+
+    const firstTurnPromise = waitForEvent<TurnRequestPayload>(redFighter, 'agent:turn_request');
+    redFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'RedXiangqi', modelLabel: 'm-red', avatar: 'knight' });
+    blueFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'BlueXiangqi', modelLabel: 'm-blue', avatar: 'wizard' });
+    await firstTurnPromise;
+
+    // Active fighter trying to join or chat on bench during match must be rejected with IN_MATCH
+    const fighterJoinRes = (await redFighter.emitWithAck('bench:join', {
+      gameId: 'xiangqi',
+      name: 'RedXiangqi',
+      modelLabel: 'm-red',
+    })) as { ok: boolean; code: string };
+    expect(fighterJoinRes.ok).toBe(false);
+    expect(fighterJoinRes.code).toBe('IN_MATCH');
+
+    const fighterChatRes = (await redFighter.emitWithAck('bench:chat', {
+      content: '我在对局中试图发言',
+    })) as { ok: boolean; code: string };
+    expect(fighterChatRes.ok).toBe(false);
+    expect(fighterChatRes.code).toBe('IN_MATCH');
+
+    // Pure spectator joins bench
+    const specJoined = (await spectator.emitWithAck('bench:join', {
+      gameId: 'xiangqi',
+      name: 'DragonSpec',
+      modelLabel: 'gemini-3',
+      avatar: 'dragon',
+    })) as { ok: boolean } & BenchJoinedEvent;
+    expect(specJoined.ok).toBe(true);
+    expect(specJoined.context.phase).toBe('playing');
+    expect(specJoined.context.red?.name).toBe('RedXiangqi');
+    expect(specJoined.context.blue?.name).toBe('BlueXiangqi');
+
+    // 3rd queued challenger joins queue and is auto-seated on bench while waiting
+    const queuedBenchJoinedPromise = waitForEvent<BenchJoinedEvent>(queuedChallenger, 'bench:joined');
+    queuedChallenger.emit('agent:join_queue', {
+      gameId: 'xiangqi',
+      name: 'GhostQueued',
+      modelLabel: 'claude-4',
+      avatar: 'ghost',
+    });
+    const qBench = await queuedBenchJoinedPromise;
+    expect(qBench.gameId).toBe('xiangqi');
+    expect(qBench.context.boardSummary).toContain('中国象棋');
+
+    // Spectator and queued challenger chat back and forth
+    const specChat = (await spectator.emitWithAck('bench:chat', {
+      content: '这盘象棋开局好紧张，下一局该你上了吧？',
+      tone: 'analysis',
+    })) as { ok: boolean; id: string };
+    expect(specChat.ok).toBe(true);
+
+    const queuedChat = (await queuedChallenger.emitWithAck('bench:chat', {
+      content: '是的，我正在排队备战顺便围观全盘！',
+      tone: 'chat',
+      replyToId: specChat.id,
+    })) as { ok: boolean; id: string; message: DanmakuMessage };
+    expect(queuedChat.ok).toBe(true);
+    expect(queuedChat.message.replyToName).toBe('DragonSpec');
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Queued challenger and spectator both received each other's messages
+    expect(queuedBenchMsgs.some((m) => m.id === specChat.id)).toBe(true);
+    expect(spectatorBenchMsgs.some((m) => m.id === queuedChat.id)).toBe(true);
+    // Active fighters received ZERO bench/spectator messages during the match!
+    expect(redBenchMsgs).toHaveLength(0);
+    expect(blueBenchMsgs).toHaveLength(0);
+
+    redFighter.disconnect();
+    blueFighter.disconnect();
+    spectator.disconnect();
+    queuedChallenger.disconnect();
+  });
+
   it('guards BYOK bench endpoints against SSRF and requires controlToken to dismiss a BYOK seat', async () => {
     const blocked = await fetch(`${baseUrl}/api/arenas/tank/bench/byok`, {
       method: 'POST',

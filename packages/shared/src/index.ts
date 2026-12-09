@@ -13,7 +13,13 @@ export type AvatarId =
   | 'mistral'
   | 'yuanbao'
   | 'meta'
-  | 'perplexity';
+  | 'perplexity'
+  | 'cat'
+  | 'mecha'
+  | 'knight'
+  | 'wizard'
+  | 'dragon'
+  | 'ghost';
 export type DriverType = 'bot' | 'byok' | 'ws';
 export type BenchDriverType = 'ws' | 'byok';
 export type DanmakuTone = 'analysis' | 'hype' | 'banter' | 'chat';
@@ -389,6 +395,12 @@ export const AVATAR_IDS: AvatarId[] = [
   'yuanbao',
   'meta',
   'perplexity',
+  'cat',
+  'mecha',
+  'knight',
+  'wizard',
+  'dragon',
+  'ghost',
 ];
 
 const AVATAR_ALIAS_MAP: Record<string, AvatarId> = {
@@ -412,6 +424,14 @@ const AVATAR_ALIAS_MAP: Record<string, AvatarId> = {
   hunyuan: 'yuanbao',
   tencent: 'yuanbao',
   llama: 'meta',
+  kitty: 'cat',
+  neko: 'cat',
+  robot: 'mecha',
+  cyber: 'mecha',
+  paladin: 'knight',
+  mage: 'wizard',
+  wyrm: 'dragon',
+  spirit: 'ghost',
 };
 
 export function resolveAvatarId(raw: unknown, fallback: AvatarId = 'star'): AvatarId {

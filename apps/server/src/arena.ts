@@ -41,6 +41,7 @@ export interface ArenaRoomCallbacks {
   onBenchMessage?: (msg: DanmakuMessage) => void;
   onBenchSeats?: (gameId: string, seats: BenchSeat[]) => void;
   onBenchContext?: (ctx: BenchContextPayload) => void;
+  onFightersActive?: (gameId: string, fighterSocketIds: string[]) => void;
   onMatchRecorded?: (record: MatchRecord) => void;
   onMatchReflection?: (evt: MatchReflectionEvent) => void;
   onRegisterPendingPostMatch?: (slot: PendingPostMatchSlot) => void;
@@ -118,6 +119,43 @@ export class ArenaRoom {
 
   getMatchMeta(): { matchId: string; turn: number } {
     return { matchId: this.matchId, turn: this.turn };
+  }
+
+  getActiveFighterSocketIds(): string[] {
+    if (this.phase !== 'playing') return [];
+    const ids: string[] = [];
+    for (const s of this.supportedSides) {
+      const drv = this.drivers[s];
+      if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
+        ids.push(drv.socketId);
+      }
+    }
+    return ids;
+  }
+
+  isActiveFighter(idOrSocketId: string): boolean {
+    if (!idOrSocketId || this.phase !== 'playing') return false;
+    for (const s of this.supportedSides) {
+      const drv = this.drivers[s];
+      if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
+        if (drv.socketId === idOrSocketId) return true;
+      }
+    }
+    return false;
+  }
+
+  isFighterStartingNow(idOrSocketId: string): boolean {
+    if (!idOrSocketId) return false;
+    if (this.isActiveFighter(idOrSocketId)) return true;
+    if (this.phase === 'waiting' && this.activeSeatedSides().length >= this.minPlayers) {
+      for (const s of this.supportedSides) {
+        const drv = this.drivers[s];
+        if ((drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) && drv.socketId === idOrSocketId) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   getBenchContext(): BenchContextPayload {
@@ -671,6 +709,13 @@ export class ArenaRoom {
         this.slots[s] = this.makeSlot(drv, s, prevStreak);
       }
       this.phase = 'playing';
+
+      // Enforce anti-cheat isolation: active fighters leave bench chat & spectator channels during play
+      const activeFighterIds = this.getActiveFighterSocketIds();
+      for (const fid of activeFighterIds) {
+        this.bench.leaveBySocketId(fid);
+      }
+      this.callbacks.onFightersActive?.(this.plugin.id, activeFighterIds);
 
       for (const s of activeSides) {
         const drv = this.drivers[s];

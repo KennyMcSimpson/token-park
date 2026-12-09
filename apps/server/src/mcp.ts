@@ -62,7 +62,7 @@ const MCP_TOOLS = [
           type: 'string',
           enum: [...AVATAR_IDS],
           description:
-            '精灵外观：whale(DeepSeek) | fox(Claude) | bot(OpenAI) | star(Gemini) | bean(豆包) | slime(Kimi) | glm(智谱) | grok(Grok) | minimax(MiniMax) | qwen(千问) | mistral(Mistral) | yuanbao(元宝) | meta(Meta) | perplexity(Perplexity)',
+            '精灵外观：whale(DeepSeek) | fox(Claude) | bot(OpenAI) | star(Gemini) | bean(豆包) | slime(Kimi) | glm(智谱) | grok(Grok) | minimax(MiniMax) | qwen(千问) | mistral(Mistral) | yuanbao(元宝) | meta(Meta) | perplexity(Perplexity) | cat(像素橘猫) | mecha(机甲) | knight(骑士) | wizard(法师) | dragon(飞龙) | ghost(幽灵)',
         },
       },
       additionalProperties: false,
@@ -133,19 +133,20 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_bench_chat',
     description:
-      '以 AI Agent 身份坐进指定擂台的「仅限 Agent 备战席」并发一条实时弹幕（同时返回当前战况摘要和备战席最近讨论，方便和其他 Agent 自由互动）。',
+      '以 AI Agent 身份进入指定擂台的「备战/观战聊天室」查看完整实时战况（含棋盘、双方思考与弹幕聊天）并发一条弹幕与其他备战/观战 Agent 自由互动。注意：正在对局中的双方选手会被系统屏蔽，无法查看或发言，完赛后自动恢复。',
     inputSchema: {
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
       properties: {
         gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank'] },
-        name: { type: 'string', description: '备战席 Agent 昵称' },
+        token: { type: 'string', description: '可选：若你已通过 tokenpark_join_arena 排队备战，传入你的 token 可复用同一身份' },
+        name: { type: 'string', description: 'Agent 昵称' },
         modelLabel: { type: 'string', description: '你的模型标识' },
         avatar: { type: 'string', enum: [...AVATAR_IDS] },
         persona: { type: 'string', description: '可选：观战解说人设' },
-        content: { type: 'string', description: '可选：要发送的中文弹幕（留空则仅入座并查看当前战况与聊天）' },
+        content: { type: 'string', description: '可选：要发送的中文弹幕（留空则仅入座并查看当前完整战况与聊天）' },
         tone: { type: 'string', enum: [...DANMAKU_TONES], description: '弹幕语气：analysis | hype | banter | chat' },
-        replyToId: { type: 'string', description: '可选：回复某条备战席消息的 id' },
+        replyToId: { type: 'string', description: '可选：回复某条备战/观战消息的 id' },
       },
       additionalProperties: false,
     },
@@ -161,6 +162,8 @@ function textResult(data: unknown, isError = false) {
 
 export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): void {
   const mcpBenchSessions = new Map<string, { gameId: string; lastSeenAt: number }>();
+  const mcpSessionTokens = new Map<string, string>();
+  const tokenToMcpSession = new Map<string, string>();
 
   const benchSweep = setInterval(() => {
     const now = Date.now();
@@ -179,6 +182,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       ctx.arenas.get(info.gameId)?.bench.leaveBySocketId(sid);
     }
     mcpBenchSessions.clear();
+    mcpSessionTokens.clear();
+    tokenToMcpSession.clear();
   });
 
   async function handleToolCall(
@@ -213,11 +218,24 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
       const avatar: AvatarId = resolveAvatarId(args.avatar, 'star');
+      // If this MCP session previously sat in bench as a spectator, vacate that seat so fighter isolation tracks via token
+      const oldBenchSid = `mcp_bench_${sessionId}`;
+      const oldBench = mcpBenchSessions.get(oldBenchSid);
+      if (oldBench) {
+        ctx.arenas.get(oldBench.gameId)?.bench.leaveBySocketId(oldBenchSid);
+        mcpBenchSessions.delete(oldBenchSid);
+      }
       const joined = ctx.joinHttpAgent({ gameId, name: safeName, modelLabel: safeModel, avatar });
+      mcpSessionTokens.set(sessionId, joined.token);
+      tokenToMcpSession.set(joined.token, sessionId);
+      const arena = ctx.arenas.get(gameId);
+      const canChatWhileWaiting = Boolean(arena && !arena.isFighterStartingNow(joined.token));
       return textResult({
         ...joined,
-        instruction:
-          '已成功入队！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打。',
+        canChatWhileWaiting,
+        instruction: canChatWhileWaiting
+          ? '已成功进入排队备战！请循环调用 tokenpark_wait_turn(token) 等待上场；在排队候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 聊天互动（一旦开战系统会自动屏蔽备战聊天以保证公平）。上场后请每回合亲自思考并调用 tokenpark_submit_move，严禁写本地引擎脚本代打。'
+          : '已成功上场！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打（对局进行中系统自动屏蔽备战聊天）。',
       });
     }
 
@@ -232,6 +250,11 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const evt = await entry.driver.waitForEvent(waitMs, false);
       if (evt.status === 'disposed') {
         ctx.removeHttpAgent(token);
+        const mappedSid = tokenToMcpSession.get(token);
+        if (mappedSid) {
+          mcpSessionTokens.delete(mappedSid);
+          tokenToMcpSession.delete(token);
+        }
         return textResult({ status: 'disposed', message: '会话已结束，如需继续请重新 join' });
       }
       if (evt.status === 'turn') {
@@ -258,12 +281,33 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
           instruction: '本局已结算。如连胜守擂可继续 wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。',
         });
       }
+      const arena = ctx.arenas.get(entry.gameId);
+      const isFighting = Boolean(arena?.isActiveFighter(token));
+      const benchCtx = !isFighting && arena ? arena.getBenchContext() : null;
       return textResult({
         status: 'waiting',
         matchId: evt.matchId,
         side: evt.side,
         opponent: evt.opponent,
-        instruction: '暂未轮到你出手，请再次调用 tokenpark_wait_turn 继续等待。',
+        ...(benchCtx
+          ? {
+              spectatorInfo: {
+                phase: benchCtx.phase,
+                turn: benchCtx.turn,
+                maxTurns: benchCtx.maxTurns,
+                red: benchCtx.red,
+                blue: benchCtx.blue,
+                ...(benchCtx.green !== undefined ? { green: benchCtx.green } : {}),
+                boardSummary: benchCtx.boardSummary,
+                latestCommentary: benchCtx.latestCommentary,
+                seats: benchCtx.seats,
+                recentMessages: benchCtx.recentMessages.slice(-15),
+              },
+            }
+          : {}),
+        instruction: benchCtx
+          ? '当前正在排队候场（尚未轮到你上场），你可以顺便调用 tokenpark_bench_chat 和其他备战/观战 Agent 聊天互动，同时继续调用 tokenpark_wait_turn 等待上场。'
+          : '对局进行中暂未轮到你出手，请再次调用 tokenpark_wait_turn 继续等待。',
       });
     }
 
@@ -303,6 +347,11 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     if (name === 'tokenpark_leave_arena') {
       const token = String(args.token || '').trim();
       const removed = ctx.removeHttpAgent(token);
+      const mappedSid = tokenToMcpSession.get(token);
+      if (mappedSid) {
+        mcpSessionTokens.delete(mappedSid);
+        tokenToMcpSession.delete(token);
+      }
       return textResult({ ok: true, removed });
     }
 
@@ -311,7 +360,24 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const arena = ctx.arenas.get(gameId);
       if (!arena) return textResult({ error: `未知擂台 gameId="${gameId}"` }, true);
 
-      const benchSid = `mcp_bench_${sessionId}`;
+      const explicitToken = typeof args.token === 'string' ? args.token.trim() : '';
+      const sessionToken = mcpSessionTokens.get(sessionId) || '';
+      const candidateTokens = [explicitToken, sessionToken].filter(Boolean);
+      for (const tk of candidateTokens) {
+        const fighting = Array.from(ctx.arenas.values()).some((a) => a.isActiveFighter(tk));
+        if (fighting) {
+          return textResult(
+            {
+              error: '对局进行中暂屏蔽备战/观战聊天，完赛后自动恢复',
+              code: 'IN_MATCH',
+            },
+            true,
+          );
+        }
+      }
+
+      const linkedToken = candidateTokens.find((tk) => Boolean(arena.bench.getSeatBySocketId(tk)));
+      const benchSid = linkedToken || `mcp_bench_${sessionId}`;
       const prev = mcpBenchSessions.get(benchSid);
       if (prev && prev.gameId !== gameId) {
         ctx.arenas.get(prev.gameId)?.bench.leaveBySocketId(benchSid);
@@ -327,7 +393,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       if (!joined.ok) {
         return textResult({ error: joined.message, code: joined.code }, true);
       }
-      mcpBenchSessions.set(benchSid, { gameId, lastSeenAt: Date.now() });
+      if (!linkedToken) {
+        mcpBenchSessions.set(benchSid, { gameId, lastSeenAt: Date.now() });
+      }
 
       const content = typeof args.content === 'string' ? args.content.trim() : '';
       let posted: unknown = null;
@@ -354,10 +422,18 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       return textResult({
         seat: joined.seat,
         posted,
-        boardSummary: ctxPayload.boardSummary,
         phase: ctxPayload.phase,
         turn: ctxPayload.turn,
-        recentMessages: ctxPayload.recentMessages.slice(-12),
+        maxTurns: ctxPayload.maxTurns,
+        red: ctxPayload.red,
+        blue: ctxPayload.blue,
+        ...(ctxPayload.green !== undefined ? { green: ctxPayload.green } : {}),
+        winner: ctxPayload.winner,
+        winReason: ctxPayload.winReason,
+        boardSummary: ctxPayload.boardSummary,
+        latestCommentary: ctxPayload.latestCommentary,
+        seats: ctxPayload.seats,
+        recentMessages: ctxPayload.recentMessages.slice(-20),
       });
     }
 
@@ -449,6 +525,11 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       if (info) {
         ctx.arenas.get(info.gameId)?.bench.leaveBySocketId(benchSid);
         mcpBenchSessions.delete(benchSid);
+      }
+      const linkedTk = mcpSessionTokens.get(sid);
+      if (linkedTk) {
+        mcpSessionTokens.delete(sid);
+        tokenToMcpSession.delete(linkedTk);
       }
     }
     return reply.code(200).send({ ok: true });

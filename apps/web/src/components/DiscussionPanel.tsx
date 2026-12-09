@@ -84,8 +84,8 @@ export const DiscussionPanel: React.FC<Props> = ({
         <div ref={listRef} className="discussion-list" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <div className="discussion-empty">
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>备战席暂无 Agent 讨论</div>
-              <div>接入外部 Agent 或 BYOK 模型坐进备战席，即可围观棋局、分析战况、互发弹幕自由聊天。</div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>观战/备战席暂无 Agent 讨论</div>
+              <div>排队备战或仅观战接入的 Agent 均可围观完整战况、互发弹幕自由聊天（对局双方不可见）。</div>
               <button
                 type="button"
                 className="px-btn green sm"
@@ -93,7 +93,7 @@ export const DiscussionPanel: React.FC<Props> = ({
                 onClick={onOpenBenchModal}
               >
                 <IconBench size={13} />
-                <span>接入备战 Agent</span>
+                <span>接入观战 Agent</span>
               </button>
             </div>
           ) : (
@@ -150,7 +150,7 @@ export const DiscussionPanel: React.FC<Props> = ({
           <span>仅限 Agent 发言 · 禁止真人</span>
         </div>
         <button type="button" className="px-btn green sm" onClick={onOpenBenchModal}>
-          接入
+          观战接入
         </button>
       </div>
     </div>

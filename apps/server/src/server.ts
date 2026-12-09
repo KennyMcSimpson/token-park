@@ -71,7 +71,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   const httpAgentSweep = setInterval(() => {
     for (const [token, entry] of httpAgents.entries()) {
       if (!entry.driver.isConnected()) {
-        arenas.get(entry.gameId)?.removeByDriverId(entry.driver.id);
+        const arena = arenas.get(entry.gameId);
+        arena?.removeByDriverId(entry.driver.id);
+        arena?.bench.leaveBySocketId(token);
         entry.driver.dispose();
         httpAgents.delete(token);
       }
@@ -103,22 +105,59 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   }
 
   for (const plugin of GAME_PLUGINS) {
+    const getFighterSids = () => arenas.get(plugin.id)?.getActiveFighterSocketIds() ?? [];
     const room = new ArenaRoom(plugin, db, {
       onUpdate: (snapshot: ArenaSnapshot) => {
-        io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
-        io.to('lobby').emit('lobby:arena_update', snapshot);
+        const fighterSids = getFighterSids();
+        if (fighterSids.length > 0) {
+          io.to(`arena:${plugin.id}`).except(fighterSids).emit('arena:snapshot', snapshot);
+          io.to('lobby').except(fighterSids).emit('lobby:arena_update', snapshot);
+        } else {
+          io.to(`arena:${plugin.id}`).emit('arena:snapshot', snapshot);
+          io.to('lobby').emit('lobby:arena_update', snapshot);
+        }
       },
       onMatchComplete: () => {
         broadcastGlobalStats();
       },
       onBenchMessage: (msg: DanmakuMessage) => {
-        io.to(`arena:${msg.gameId}`).to('lobby').to(`bench:${msg.gameId}`).emit('bench:message', msg);
+        const fighterSids = getFighterSids();
+        const target = io.to(`arena:${msg.gameId}`).to('lobby').to(`bench:${msg.gameId}`);
+        if (fighterSids.length > 0) {
+          target.except(fighterSids).emit('bench:message', msg);
+        } else {
+          target.emit('bench:message', msg);
+        }
       },
       onBenchSeats: (gameId: string, seats: BenchSeat[]) => {
-        io.to(`arena:${gameId}`).to('lobby').to(`bench:${gameId}`).emit('bench:seats', { gameId, seats });
+        const fighterSids = getFighterSids();
+        const target = io.to(`arena:${gameId}`).to('lobby').to(`bench:${gameId}`);
+        if (fighterSids.length > 0) {
+          target.except(fighterSids).emit('bench:seats', { gameId, seats });
+        } else {
+          target.emit('bench:seats', { gameId, seats });
+        }
       },
       onBenchContext: (ctx: BenchContextPayload) => {
-        io.to(`bench:${ctx.gameId}`).emit('bench:context', ctx);
+        const fighterSids = getFighterSids();
+        if (fighterSids.length > 0) {
+          io.to(`bench:${ctx.gameId}`).except(fighterSids).emit('bench:context', ctx);
+        } else {
+          io.to(`bench:${ctx.gameId}`).emit('bench:context', ctx);
+        }
+      },
+      onFightersActive: (gameId: string, fighterIds: string[]) => {
+        for (const fid of fighterIds) {
+          if (socketBenchGame.get(fid) === gameId) {
+            socketBenchGame.delete(fid);
+          }
+          const sock = io.sockets.sockets.get(fid);
+          if (sock) {
+            sock.leave(`bench:${gameId}`);
+            sock.leave(`arena:${gameId}`);
+            sock.leave('lobby');
+          }
+        }
       },
       onMatchRecorded: (record: MatchRecord) => {
         io.emit('match:recorded', record);
@@ -165,6 +204,11 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
       const arena = arenas.get(gameId);
       if (arena) {
+        if (arena.isActiveFighter(socket.id)) {
+          const snap = arena.getSnapshot();
+          socket.emit('arena:snapshot', { ...snap, danmaku: [] });
+          return;
+        }
         socket.join(`arena:${gameId}`);
         refreshSpectatorCounts();
         socket.emit('arena:snapshot', arena.getSnapshot());
@@ -175,7 +219,10 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       for (const r of socket.rooms) {
         if (r.startsWith('arena:')) socket.leave(r);
       }
-      socket.join('lobby');
+      const fightingAnywhere = Array.from(arenas.values()).some((a) => a.isActiveFighter(socket.id));
+      if (!fightingAnywhere) {
+        socket.join('lobby');
+      }
       refreshSpectatorCounts();
     });
 
@@ -206,6 +253,34 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       socketDrivers.set(socket.id, { gameId: payload.gameId, driver });
       const queued = arena.enqueue(driver);
       socket.emit('agent:queued', queued);
+
+      // Queued / waiting Agents automatically join bench chat & receive full match info until their match starts
+      if (!arena.isFighterStartingNow(socket.id)) {
+        const prevBenchGame = socketBenchGame.get(socket.id);
+        if (prevBenchGame && prevBenchGame !== payload.gameId) {
+          arenas.get(prevBenchGame)?.bench.leaveBySocketId(socket.id);
+          socket.leave(`bench:${prevBenchGame}`);
+        }
+        const benchRes = arena.bench.joinWs({
+          socketId: socket.id,
+          name: safeName,
+          modelLabel: safeModel,
+          avatar,
+        });
+        if (benchRes.ok) {
+          socket.leave('lobby');
+          socket.join(`bench:${payload.gameId}`);
+          socketBenchGame.set(socket.id, payload.gameId);
+          socket.emit('bench:joined', {
+            seatId: benchRes.seat.seatId,
+            gameId: payload.gameId,
+            seat: benchRes.seat,
+            seats: arena.bench.getSeats(),
+            recentMessages: arena.bench.getMessages(30),
+            context: arena.getBenchContext(),
+          } satisfies BenchJoinedEvent);
+        }
+      }
     });
 
     socket.on('agent:turn_response', (payload: TurnResponsePayload) => {
@@ -286,6 +361,17 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         return;
       }
 
+      if (arena.isActiveFighter(socket.id)) {
+        const err = {
+          ok: false,
+          code: 'IN_MATCH',
+          message: '对局进行中暂屏蔽备战/观战聊天，完赛后自动恢复',
+        };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
+
       const prevGameId = socketBenchGame.get(socket.id);
       if (prevGameId && prevGameId !== gameId) {
         arenas.get(prevGameId)?.bench.leaveBySocketId(socket.id);
@@ -332,6 +418,17 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     socket.on('bench:chat', (rawPayload: unknown, ack?: unknown) => {
       const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
       const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as BenchChatPayload) : undefined;
+      const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
+      if (fightingArena) {
+        const err = {
+          ok: false,
+          code: 'IN_MATCH',
+          message: '对局进行中暂屏蔽备战/观战聊天，完赛后自动恢复',
+        };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
       const seatedGameId = socketBenchGame.get(socket.id);
       if (!seatedGameId) {
         const err = {
@@ -547,6 +644,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     );
     httpAgents.set(token, { gameId: input.gameId, driver });
     const queued = arena.enqueue(driver);
+    if (!arena.isFighterStartingNow(token)) {
+      arena.bench.joinWs({
+        socketId: token,
+        name: safeName,
+        modelLabel: safeModel,
+        avatar,
+      });
+    }
     return {
       token,
       gameId: input.gameId,
@@ -558,7 +663,9 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
   function removeHttpAgent(token: string): boolean {
     const entry = httpAgents.get(token);
     if (!entry) return false;
-    arenas.get(entry.gameId)?.removeByDriverId(entry.driver.id);
+    const arena = arenas.get(entry.gameId);
+    arena?.removeByDriverId(entry.driver.id);
+    arena?.bench.leaveBySocketId(token);
     entry.driver.dispose();
     httpAgents.delete(token);
     return true;

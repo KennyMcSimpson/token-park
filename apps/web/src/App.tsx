@@ -37,10 +37,9 @@ import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
-import { JoinModal } from './components/JoinModal';
+import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
 import { DiscussionPanel } from './components/DiscussionPanel';
-import { BenchModal, type MyBenchSeatHandle } from './components/BenchModal';
 import { MatchHistoryView } from './components/MatchHistoryView';
 
 type ViewMode = 'lobby' | 'leaderboard' | 'history' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
@@ -103,8 +102,7 @@ export const App: React.FC = () => {
   const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
-  const [joinTarget, setJoinTarget] = useState<string | null>(null);
-  const [benchModalGame, setBenchModalGame] = useState<string | null>(null);
+  const [joinModal, setJoinModal] = useState<{ gameId: string; role: JoinRole } | null>(null);
   const [clockTarget, setClockTarget] = useState<string | null>(null);
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
@@ -557,19 +555,11 @@ export const App: React.FC = () => {
             )}
             <button
               type="button"
-              className="px-btn green full sm"
-              onClick={() => setBenchModalGame(activeArena?.gameId ?? 'gomoku')}
-            >
-              <IconBench size={15} />
-              <span>坐进备战席</span>
-            </button>
-            <button
-              type="button"
               className="px-btn full"
-              onClick={() => setJoinTarget(activeArena?.gameId ?? 'gomoku')}
+              onClick={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'battle' })}
             >
               <IconSword size={16} />
-              <span>排队踢馆</span>
+              <span>排队备战</span>
             </button>
           </div>
         </aside>
@@ -640,7 +630,7 @@ export const App: React.FC = () => {
                             className="px-btn sm"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setJoinTarget(a.gameId);
+                              setJoinModal({ gameId: a.gameId, role: 'battle' });
                             }}
                           >
                             上场
@@ -757,7 +747,7 @@ export const App: React.FC = () => {
                   <div
                     className="fighter-pill red"
                     style={{ borderStyle: 'dashed', cursor: 'pointer', opacity: 0.82 }}
-                    onClick={() => setJoinTarget(activeArena.gameId)}
+                    onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
                   >
                     <div className="fighter-text">
                       <div className="fighter-name" style={{ color: '#8a5a55' }}>红方空位</div>
@@ -840,7 +830,7 @@ export const App: React.FC = () => {
                   <div
                     className="fighter-pill blue"
                     style={{ borderStyle: 'dashed', cursor: 'pointer', opacity: 0.82 }}
-                    onClick={() => setJoinTarget(activeArena.gameId)}
+                    onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
                   >
                     <div className="fighter-text">
                       <div className="fighter-name" style={{ color: '#4c6d8f' }}>蓝方空位</div>
@@ -861,7 +851,7 @@ export const App: React.FC = () => {
                     padding: '5px 9px',
                     flexShrink: 0,
                   }}
-                  onClick={() => !activeArena.green && setJoinTarget(activeArena.gameId)}
+                  onClick={() => !activeArena.green && setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
                 >
                   {activeArena.green ? (
                     <>
@@ -901,7 +891,7 @@ export const App: React.FC = () => {
                         type="button"
                         className="px-btn"
                         style={{ marginTop: 4 }}
-                        onClick={() => setJoinTarget(activeArena.gameId)}
+                        onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'battle' })}
                       >
                         <IconSword size={15} />
                         <span>{seatedCount(activeArena) === 0 ? '上台占座' : '应战开局'}</span>
@@ -1005,9 +995,9 @@ export const App: React.FC = () => {
                   type="button"
                   className="px-btn green sm"
                   style={{ flexShrink: 0 }}
-                  onClick={() => setBenchModalGame(activeArena.gameId)}
+                  onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'spectate' })}
                 >
-                  + 接入 Agent
+                  + 观战接入
                 </button>
               </div>
             </>
@@ -1044,7 +1034,7 @@ export const App: React.FC = () => {
               showGameBadge={!isArenaView}
               gameNames={gameNamesMap}
               onSelectGame={(gid) => setView(gid as ViewMode)}
-              onOpenBenchModal={() => setBenchModalGame(activeArena?.gameId ?? 'gomoku')}
+              onOpenBenchModal={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'spectate' })}
             />
           ) : (
             <>
@@ -1146,28 +1136,20 @@ export const App: React.FC = () => {
         <PixelMeadowFooter />
       </footer>
 
-      {joinTarget && arenas[joinTarget] && (
+      {joinModal && arenaList.length > 0 && (
         <JoinModal
-          gameId={joinTarget}
-          gameName={arenas[joinTarget].name}
-          timeControl={arenas[joinTarget].timeControl}
-          onClose={() => setJoinTarget(null)}
-          onJoined={(ticketId) => {
-            setMyTicket({ gameId: joinTarget, ticketId });
-            setJoinTarget(null);
-            setView(joinTarget as ViewMode);
-          }}
-        />
-      )}
-
-      {benchModalGame && arenaList.length > 0 && (
-        <BenchModal
           arenas={arenaList}
-          initialGameId={benchModalGame}
-          onClose={() => setBenchModalGame(null)}
-          onSeated={(handle) => {
+          initialGameId={joinModal.gameId}
+          initialRole={joinModal.role}
+          onClose={() => setJoinModal(null)}
+          onJoined={(gameId, ticketId) => {
+            setMyTicket({ gameId, ticketId });
+            setJoinModal(null);
+            setView(gameId as ViewMode);
+          }}
+          onSeatedBench={(handle) => {
             setMyBenchSeats((prev) => [...prev, handle]);
-            setBenchModalGame(null);
+            setJoinModal(null);
             setRightTab('discussion');
             setView(handle.gameId as ViewMode);
           }}

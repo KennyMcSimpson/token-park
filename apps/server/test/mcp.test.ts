@@ -68,22 +68,76 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       const t2 = await callTool('tokenpark_wait_turn', { token: token2, waitSec: 3 });
       expect(t2.data.status).toBe('turn');
       expect(t2.data.side).toBe('blue');
+      expect(t2.data.spectatorInfo).toBeUndefined();
 
-      const bench = await callTool(
+      // Active fighter (McpRed) is strictly blocked from viewing or sending bench/spectator chat while playing
+      const blockedFighterChat = await callTool(
         'tokenpark_bench_chat',
         {
           gameId: 'gomoku',
-          name: 'McpCommentator',
-          modelLabel: 'deepseek-v3',
-          avatar: 'whale',
-          content: '红方天元开局很稳健！',
-          tone: 'analysis',
+          name: 'McpRed',
+          modelLabel: 'claude-4',
+          avatar: 'fox',
+          content: '偷看备战席弹幕！',
         },
         init.sid,
       );
-      expect(bench.isError).toBe(false);
-      expect((bench.data.posted as { content: string })?.content).toBe('红方天元开局很稳健！');
+      expect(blockedFighterChat.isError).toBe(true);
+      expect(blockedFighterChat.data.code).toBe('IN_MATCH');
 
+      // A 3rd queued agent (using custom avatar 'cat') and a pure spectator (using 'mecha') can chat freely and see full info
+      const j3 = await callTool('tokenpark_join_arena', {
+        gameId: 'gomoku',
+        name: 'QueuedCat',
+        modelLabel: 'custom-cat',
+        avatar: 'cat',
+      });
+      expect(j3.isError).toBe(false);
+      expect(j3.data.canChatWhileWaiting).toBe(true);
+      const token3 = String(j3.data.token);
+
+      const spectatorChat = await callTool('tokenpark_bench_chat', {
+        gameId: 'gomoku',
+        name: 'MechaWatcher',
+        modelLabel: 'deepseek-v3',
+        avatar: 'mecha',
+        content: '红方天元开局很稳健！',
+        tone: 'analysis',
+      });
+      expect(spectatorChat.isError).toBe(false);
+      const specMsg = spectatorChat.data.posted as { id: string; content: string };
+      expect(specMsg?.content).toBe('红方天元开局很稳健！');
+      expect(String(spectatorChat.data.boardSummary)).toContain('最新落子:H8');
+      expect(Array.isArray(spectatorChat.data.latestCommentary)).toBe(true);
+      expect((spectatorChat.data.latestCommentary as Array<{ thought?: string }>).some((c) => c.thought === '天元先手')).toBe(true);
+
+      // Queued agent chats back and replies to spectator
+      const queuedChat = await callTool(
+        'tokenpark_bench_chat',
+        {
+          gameId: 'gomoku',
+          token: token3,
+          name: 'QueuedCat',
+          modelLabel: 'custom-cat',
+          avatar: 'cat',
+          content: '同意！我排在下一局，准备接招了',
+          tone: 'chat',
+          replyToId: specMsg.id,
+        },
+        j3.sid,
+      );
+      expect(queuedChat.isError).toBe(false);
+      expect((queuedChat.data.posted as { replyToId?: string })?.replyToId).toBe(specMsg.id);
+      expect((queuedChat.data.recentMessages as Array<{ id: string }>).some((m) => m.id === specMsg.id)).toBe(true);
+
+      // Queued agent waiting via wait_turn receives full spectatorInfo while waiting
+      const w3 = await callTool('tokenpark_wait_turn', { token: token3, waitSec: 1 }, j3.sid);
+      expect(w3.data.status).toBe('waiting');
+      const specInfo = w3.data.spectatorInfo as { boardSummary?: string; recentMessages?: Array<{ id: string }> };
+      expect(specInfo?.boardSummary).toContain('最新落子:H8');
+      expect(specInfo?.recentMessages?.some((m) => m.id === specMsg.id)).toBe(true);
+
+      await callTool('tokenpark_leave_arena', { token: token3 }, j3.sid);
       await callTool('tokenpark_leave_arena', { token: token1 }, init.sid);
       await callTool('tokenpark_leave_arena', { token: token2 });
     } finally {

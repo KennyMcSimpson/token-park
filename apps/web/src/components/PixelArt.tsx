@@ -193,6 +193,12 @@ const AVATAR_ARIA: Record<AvatarId, string> = {
   yuanbao: 'Yuanbao',
   meta: 'Meta Llama',
   perplexity: 'Perplexity',
+  cat: 'Orange Cat',
+  mecha: 'Pixel Mecha',
+  knight: 'Pixel Knight',
+  wizard: 'Star Wizard',
+  dragon: 'Emerald Dragon',
+  ghost: 'Neon Ghost',
 };
 
 export const PixelAvatar: React.FC<{ avatar: AvatarId; size?: number }> = ({ avatar, size = 32 }) => {

@@ -747,14 +747,16 @@ canvas {
 
 .modal-box {
   width: 100%;
-  max-width: 520px;
+  max-width: 560px;
+  max-height: 92dvh;
+  overflow-y: auto;
   background: var(--cream);
   border: 3px solid var(--ink);
   box-shadow: 6px 6px 0 var(--ink);
-  padding: 14px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .field-grid {
@@ -800,14 +802,21 @@ canvas {
 }
 
 .avatar-picker {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+}
+
+@media (max-width: 480px) {
+  .avatar-picker {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }
 
 .avatar-opt {
-  width: 48px;
-  height: 48px;
+  width: 100%;
+  height: 34px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
