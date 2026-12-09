@@ -72,6 +72,7 @@ export class ArenaRoom {
   private boardState: unknown;
   private lastEvents: GameEvent[] = [];
   private winner: Side | 'draw' | null = null;
+  private winnerSides: Side[] = [];
   private winReason: string | null = null;
   private commentary: CommentaryEntry[] = [];
   private postMatchReflections: MatchReflection[] = [];
@@ -295,6 +296,7 @@ export class ArenaRoom {
       blue: slotBrief(this.slots.blue),
       green: this.maxPlayers >= 3 ? slotBrief(this.slots.green) : undefined,
       winner: this.winner,
+      winnerSides: this.winnerSides.length > 0 ? [...this.winnerSides] : undefined,
       winReason: this.winReason,
       boardSummary: buildSpectatorBoardSummary(this.plugin, this.boardState),
       boardState: this.boardState,
@@ -522,6 +524,7 @@ export class ArenaRoom {
       turnStartedAt: this.turnStartedAt,
       timeControl: this.getTimeControl() ?? undefined,
       suggestedBeatMs: this.getSuggestedBeatMs(),
+      minPlayers: this.minPlayers,
       maxPlayers: this.maxPlayers,
       red: this.slots.red ? { ...this.slots.red } : null,
       blue: this.slots.blue ? { ...this.slots.blue } : null,
@@ -533,6 +536,7 @@ export class ArenaRoom {
       boardState: this.boardState,
       lastEvents: this.lastEvents,
       winner: this.winner,
+      winnerSides: this.winnerSides.length > 0 ? [...this.winnerSides] : undefined,
       winReason: this.winReason,
       commentary: this.commentary.slice(-10),
       danmaku: this.bench.getMessages(40),
@@ -819,6 +823,7 @@ export class ArenaRoom {
     activeSides: Side[],
     matchId: string,
     winnerSide: Side | 'draw',
+    winnerSides: Side[],
     winReason: string,
     boardSummary: string,
   ): Promise<void> {
@@ -831,7 +836,7 @@ export class ArenaRoom {
       if (!driver || !slot || !driver.isConnected()) return;
 
       const outcome: 'win' | 'loss' | 'draw' =
-        winnerSide === 'draw' ? 'draw' : winnerSide === s ? 'win' : 'loss';
+        winnerSide === 'draw' ? 'draw' : winnerSides.includes(s) ? 'win' : 'loss';
       const opponents = activeSides
         .filter((o) => o !== s && this.slots[o])
         .map((o) => ({
@@ -919,11 +924,12 @@ export class ArenaRoom {
         this.turnDeadline = null;
         this.turnStartedAt = null;
         this.winner = null;
+        this.winnerSides = [];
         this.winReason = null;
         this.lastEvents = [];
         this.postMatchReflections = [];
         this.boardState = this.plugin.initState(
-          seated.length >= 2 ? seated : this.supportedSides.slice(0, this.minPlayers),
+          seated.length >= this.minPlayers ? seated : this.supportedSides.slice(0, this.minPlayers),
         );
         this.emitSnapshot();
         this.callbacks.onBenchContext?.(this.getBenchContext());
@@ -937,6 +943,7 @@ export class ArenaRoom {
       this.turn = 0;
       this.matchTokens = 0;
       this.winner = null;
+      this.winnerSides = [];
       this.winReason = null;
       this.lastEvents = [];
       this.commentary = [];
@@ -1027,10 +1034,12 @@ export class ArenaRoom {
           const activeNonForfeited = results.filter((r) => !r.forfeited);
           if (activeNonForfeited.length === 0) {
             this.winner = 'draw';
+            this.winnerSides = [];
             this.winReason = '全部选手连续超时判和';
             break;
           } else if (activeNonForfeited.length === 1 && results.length > 1) {
             this.winner = activeNonForfeited[0].side;
+            this.winnerSides = [activeNonForfeited[0].side];
             this.winReason = '对手连续超时判负';
             break;
           }
@@ -1044,6 +1053,8 @@ export class ArenaRoom {
           this.turn += 1;
           if (stepRes.winner) {
             this.winner = stepRes.winner;
+            this.winnerSides =
+              stepRes.winnerSides ?? (stepRes.winner !== 'draw' ? [stepRes.winner] : []);
             this.winReason = stepRes.winReason ?? '对局结束';
           }
         } else {
@@ -1052,13 +1063,24 @@ export class ArenaRoom {
           const slot = this.slots[side];
           if (!driver || !slot) {
             this.winner = 'draw';
+            this.winnerSides = [];
             this.winReason = '选手离场';
             break;
           }
           const legal = this.plugin.getLegalActions(this.boardState, side).map(String);
           if (legal.length === 0) {
-            this.winner = side === 'red' ? 'blue' : 'red';
-            this.winReason = '无合法招式判负';
+            if (this.plugin.resolveForfeit) {
+              const resolved = this.plugin.resolveForfeit(this.boardState, side);
+              this.winner = resolved.winner;
+              this.winnerSides =
+                resolved.winnerSides ?? (resolved.winner !== 'draw' ? [resolved.winner] : []);
+              this.winReason = resolved.winReason;
+            } else {
+              const opp = activeSides.find((s) => s !== side) ?? (side === 'red' ? 'blue' : 'red');
+              this.winner = opp;
+              this.winnerSides = [opp];
+              this.winReason = '无合法招式判负';
+            }
             break;
           }
 
@@ -1074,8 +1096,20 @@ export class ArenaRoom {
           }
 
           if (move.forfeited) {
-            this.winner = side === 'red' ? 'blue' : 'red';
-            this.winReason = `${this.sideLabel(side)}${move.forfeitReason ?? '连续超时判负'}`;
+            if (this.plugin.resolveForfeit) {
+              const resolved = this.plugin.resolveForfeit(this.boardState, side);
+              this.winner = resolved.winner;
+              this.winnerSides =
+                resolved.winnerSides ?? (resolved.winner !== 'draw' ? [resolved.winner] : []);
+              this.winReason = move.forfeitReason
+                ? `${resolved.winReason}（${move.forfeitReason}）`
+                : resolved.winReason;
+            } else {
+              const opp = activeSides.find((s) => s !== side) ?? (side === 'red' ? 'blue' : 'red');
+              this.winner = opp;
+              this.winnerSides = [opp];
+              this.winReason = `${this.sideLabel(side)}${move.forfeitReason ?? '连续超时判负'}`;
+            }
             break;
           }
 
@@ -1097,6 +1131,8 @@ export class ArenaRoom {
           }
           if (stepRes.winner) {
             this.winner = stepRes.winner;
+            this.winnerSides =
+              stepRes.winnerSides ?? (stepRes.winner !== 'draw' ? [stepRes.winner] : []);
             this.winReason = stepRes.winReason ?? '对局结束';
           }
         }
@@ -1116,25 +1152,36 @@ export class ArenaRoom {
 
       if (!this.winner) {
         this.winner = 'draw';
+        this.winnerSides = [];
         this.winReason = '达到最大回合判和';
       }
 
+      const winnerSide: Side | 'draw' = this.winner;
+      const resolvedWinnerSides: Side[] =
+        winnerSide === 'draw'
+          ? []
+          : this.winnerSides.length > 0
+            ? this.winnerSides
+            : [winnerSide];
+      this.winnerSides = resolvedWinnerSides;
+
       for (const s of activeSides) {
         const slot = this.slots[s]!;
-        slot.streak = this.winner === s ? slot.streak + 1 : 0;
+        slot.streak = resolvedWinnerSides.includes(s) ? slot.streak + 1 : 0;
       }
 
       this.phase = 'settling';
       this.turnDeadline = null;
       this.turnStartedAt = null;
 
-      // Record match in SQLite (winner vs primary opponent for ELO & full archive record)
-      const winnerSide: Side | 'draw' = this.winner;
+      // Record match in SQLite (supports 1v1, 1v1v1, and 1v2 multi-winner matches)
       const winReasonText = this.winReason ?? '胜负已分';
       const primaryA =
         winnerSide !== 'draw' && this.slots[winnerSide] ? this.slots[winnerSide]! : this.slots[activeSides[0]]!;
       const primaryB =
-        activeSides.map((s) => this.slots[s]!).find((sl) => sl.side !== primaryA.side) ?? primaryA;
+        activeSides.map((s) => this.slots[s]!).find((sl) => !resolvedWinnerSides.includes(sl.side) && sl.side !== primaryA.side) ??
+        activeSides.map((s) => this.slots[s]!).find((sl) => sl.side !== primaryA.side) ??
+        primaryA;
       const boardSummary = buildSpectatorBoardSummary(this.plugin, this.boardState);
       const participants: MatchParticipantRecord[] = activeSides.map((s) => {
         const sl = this.slots[s]!;
@@ -1150,10 +1197,15 @@ export class ArenaRoom {
         };
       });
       const winnerName =
-        winnerSide === 'draw' ? primaryA.name : (this.slots[winnerSide]?.name ?? primaryA.name);
+        winnerSide === 'draw'
+          ? primaryA.name
+          : resolvedWinnerSides
+              .map((s) => this.slots[s]?.name)
+              .filter(Boolean)
+              .join(' & ') || primaryA.name;
       const loserName =
         activeSides
-          .filter((s) => (winnerSide === 'draw' ? s !== primaryA.side : s !== winnerSide))
+          .filter((s) => (winnerSide === 'draw' ? s !== primaryA.side : !resolvedWinnerSides.includes(s)))
           .map((s) => this.slots[s]?.name)
           .filter(Boolean)
           .join(' & ') || primaryB.name;
@@ -1177,6 +1229,7 @@ export class ArenaRoom {
           streak: primaryB.streak,
         },
         winnerSide,
+        winnerSides: resolvedWinnerSides,
         eloWinnerSide: winnerSide === 'draw' ? 'draw' : 'red',
         winnerName,
         loserName,
@@ -1193,7 +1246,9 @@ export class ArenaRoom {
       const winnerLabel =
         this.winner === 'draw'
           ? '平局'
-          : `${this.sideLabel(this.winner)} ${this.slots[this.winner]?.name ?? ''} 获胜`;
+          : `${resolvedWinnerSides
+              .map((s) => `${this.sideLabel(s)} ${this.slots[s]?.name ?? ''}`.trim())
+              .join(' & ')} 获胜`;
 
       this.pushCommentary({
         side: 'system',
@@ -1212,13 +1267,23 @@ export class ArenaRoom {
       // Invite all contestants for post-match review BEFORE emitting agent:match_end so MCP/WS Agents never exit early
       await Promise.all([
         this.sleepMs(SETTLE_MS),
-        this.collectPostMatchReflections(activeSides, this.matchId, winnerSide, winReasonText, boardSummary),
+        this.collectPostMatchReflections(
+          activeSides,
+          this.matchId,
+          winnerSide,
+          resolvedWinnerSides,
+          winReasonText,
+          boardSummary,
+        ),
       ]);
 
       for (const s of activeSides) {
         const drv = this.drivers[s];
         if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
-          drv.notifyMatchEnd(this.winner, winReasonText);
+          drv.notifyMatchEnd(
+            resolvedWinnerSides.length > 1 ? resolvedWinnerSides.join(',') : this.winner,
+            winReasonText,
+          );
         }
       }
 

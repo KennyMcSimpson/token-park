@@ -659,7 +659,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       if (!arena) return reply.code(404).send({ error: 'Arena not found' });
       const timeControl = arena.setTimeControl(req.body ?? {});
       if (!timeControl) {
-        return reply.code(400).send({ error: '仅棋类对弈擂台支持单步超时与罚时设置' });
+        return reply.code(400).send({ error: '仅交替回合擂台支持单步超时与罚时设置' });
       }
       return { timeControl };
     },

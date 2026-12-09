@@ -35,6 +35,7 @@ export interface GameEvent {
 export interface StepResult<TState> {
   nextState: TState;
   winner: Side | 'draw' | null;
+  winnerSides?: Side[];
   winReason?: string;
   events: GameEvent[];
 }
@@ -59,6 +60,11 @@ export interface GamePlugin<TState = unknown, TAction = string> {
   getActiveSide(state: TState): Side | 'both' | 'all';
   getLegalActions(state: TState, side: Side): TAction[];
   serializeForLLM(state: TState, side: Side, legalActions: TAction[]): string;
+  sanitizeStateForPlayer?(state: TState, side: Side): unknown;
+  resolveForfeit?(
+    state: TState,
+    forfeitedSide: Side,
+  ): { winner: Side | 'draw'; winnerSides?: Side[]; winReason: string };
   parseAction(raw: string, legalActions: TAction[]): TAction | null;
   step(state: TState, actions: Partial<Record<Side, TAction>>): StepResult<TState>;
   chooseDemoAction(state: TState, side: Side): BotDecision<TAction>;
@@ -160,6 +166,7 @@ export interface BenchContextPayload {
   blue: { name: string; modelLabel: string; streak: number } | null;
   green?: { name: string; modelLabel: string; streak: number } | null;
   winner: Side | 'draw' | null;
+  winnerSides?: Side[];
   winReason: string | null;
   boardSummary: string;
   boardState: unknown;
@@ -182,6 +189,7 @@ export interface ArenaSnapshot {
   turnStartedAt?: number | null;
   timeControl?: ArenaTimeControl;
   suggestedBeatMs?: number;
+  minPlayers?: number;
   maxPlayers: number;
   red: PlayerSlot | null;
   blue: PlayerSlot | null;
@@ -193,6 +201,7 @@ export interface ArenaSnapshot {
   boardState: unknown;
   lastEvents: GameEvent[];
   winner: Side | 'draw' | null;
+  winnerSides?: Side[];
   winReason: string | null;
   commentary: CommentaryEntry[];
   danmaku: DanmakuMessage[];
@@ -230,6 +239,7 @@ export interface MatchRecord {
   turnCount: number;
   maxTurns: number;
   winnerSide: Side | 'draw';
+  winnerSides?: Side[];
   winnerName: string;
   loserName: string;
   winReason: string;

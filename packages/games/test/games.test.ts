@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { gomokuPlugin, xiangqiPlugin, kofPlugin, tankPlugin, type XiangqiState } from '../src/index.js';
+import {
+  gomokuPlugin,
+  xiangqiPlugin,
+  kofPlugin,
+  tankPlugin,
+  doudizhuPlugin,
+  evaluateDdzCombo,
+  comboBeats,
+  type DoudizhuState,
+  type XiangqiState,
+} from '../src/index.js';
 
 describe('Gomoku Plugin', () => {
   it('detects 5-in-a-row win cleanly', () => {
@@ -348,5 +358,150 @@ describe('Tank Battle Plugin (1v1 & 1v1v1)', () => {
     const m2 = JSON.stringify(tankPlugin.initState(['red', 'blue', 'green']).board);
     const m3 = JSON.stringify(tankPlugin.initState(['red', 'blue', 'green']).board);
     expect(new Set([m1, m2, m3]).size).toBeGreaterThan(1);
+  });
+});
+
+describe('Dou Dizhu Plugin (3-Player 1v2)', () => {
+  it('deals 54 unique cards cleanly, crowns landlord with 20 cards, and sanitizes hidden state per player', () => {
+    let state = doudizhuPlugin.initState(['red', 'blue', 'green']);
+    const allCards = [
+      ...(state.hands.red ?? []),
+      ...(state.hands.blue ?? []),
+      ...(state.hands.green ?? []),
+      ...state.bottomCards,
+    ];
+    expect(allCards).toHaveLength(54);
+    expect(new Set(allCards).size).toBe(54);
+    expect(state.phase).toBe('bidding');
+    expect(state.bottomRevealed).toBe(false);
+
+    // Hidden state isolation before bidding ends: opponent hands & bottom cards hidden
+    const redView = doudizhuPlugin.sanitizeStateForPlayer!(state, 'red') as DoudizhuState;
+    expect(redView.hands.red).toHaveLength(17);
+    expect(redView.hands.blue).toBeUndefined();
+    expect(redView.hands.green).toBeUndefined();
+    expect(redView.bottomCards).toEqual([]);
+
+    // First bidder calls 3 -> immediately becomes landlord with 20 cards & bottom revealed
+    const first = doudizhuPlugin.getActiveSide(state) as 'red' | 'blue' | 'green';
+    const res = doudizhuPlugin.step(state, { [first]: 'BID 3' });
+    state = res.nextState;
+    expect(state.phase).toBe('playing');
+    expect(state.landlord).toBe(first);
+    expect(state.baseBid).toBe(3);
+    expect(state.multiplier).toBe(3);
+    expect(state.bottomRevealed).toBe(true);
+    expect(state.hands[first]).toHaveLength(20);
+    expect(state.handCounts[first]).toBe(20);
+
+    // After bidding ends, bottom cards are public while opponent hands remain hidden
+    const opp = (['red', 'blue', 'green'] as const).find((s) => s !== first)!;
+    const oppView = doudizhuPlugin.sanitizeStateForPlayer!(state, opp) as DoudizhuState;
+    expect(oppView.hands[opp]).toHaveLength(17);
+    expect(oppView.hands[first]).toBeUndefined();
+    expect(oppView.bottomCards).toHaveLength(3);
+  });
+
+  it('evaluates all 14 Dou Dizhu combo types, rejects illegal straights with 2, and compares bombs/rockets', () => {
+    expect(evaluateDdzCombo(['7'])?.kind).toBe('single');
+    expect(evaluateDdzCombo(['9', '9'])?.kind).toBe('pair');
+    expect(evaluateDdzCombo(['J', 'J', 'J'])?.kind).toBe('triple');
+    expect(evaluateDdzCombo(['8', '8', '8', '4'])?.kind).toBe('triple_single');
+    expect(evaluateDdzCombo(['Q', 'Q', 'Q', '5', '5'])?.kind).toBe('triple_pair');
+    expect(evaluateDdzCombo(['3', '4', '5', '6', '7'])?.kind).toBe('straight');
+    expect(evaluateDdzCombo(['J', 'Q', 'K', 'A', '2'])).toBeNull(); // 2 not allowed in straight
+    expect(evaluateDdzCombo(['6', '6', '7', '7', '8', '8'])?.kind).toBe('double_straight');
+    expect(evaluateDdzCombo(['5', '5', '5', '6', '6', '6'])?.kind).toBe('airplane');
+    expect(evaluateDdzCombo(['5', '5', '5', '6', '6', '6', '3', '9'])?.kind).toBe('airplane_single');
+    expect(evaluateDdzCombo(['5', '5', '5', '6', '6', '6', '4', '4', '8', '8'])?.kind).toBe('airplane_pair');
+    expect(evaluateDdzCombo(['10', '10', '10', '10', '3', '7'])?.kind).toBe('four_two_single');
+    expect(evaluateDdzCombo(['K', 'K', 'K', 'K', '4', '4', '6', '6'])?.kind).toBe('four_two_pair');
+
+    const straight = evaluateDdzCombo(['10', 'J', 'Q', 'K', 'A'])!;
+    const bomb3 = evaluateDdzCombo(['3', '3', '3', '3'])!;
+    const bombA = evaluateDdzCombo(['A', 'A', 'A', 'A'])!;
+    const rocket = evaluateDdzCombo(['SJ', 'BJ'])!;
+
+    expect(comboBeats(bomb3, straight)).toBe(true);
+    expect(comboBeats(bombA, bomb3)).toBe(true);
+    expect(comboBeats(bomb3, bombA)).toBe(false);
+    expect(comboBeats(rocket, bombA)).toBe(true);
+    expect(comboBeats(bombA, rocket)).toBe(false);
+  });
+
+  it('parses flexible order-independent and Chinese action formats without silently accepting illegal combos', () => {
+    const bidLegal = ['BID 0', 'BID 1', 'BID 2', 'BID 3'];
+    expect(doudizhuPlugin.parseAction('不叫', bidLegal)).toBe('BID 0');
+    expect(doudizhuPlugin.parseAction('叫3分', bidLegal)).toBe('BID 3');
+
+    const playLegal = ['3', '8 8 8 4', '3 4 5 6 7', 'SJ BJ', 'PASS'];
+    expect(doudizhuPlugin.parseAction('4 8 8 8', playLegal)).toBe('8 8 8 4');
+    expect(doudizhuPlugin.parseAction('8884', playLegal)).toBe('8 8 8 4');
+    expect(doudizhuPlugin.parseAction('王炸', playLegal)).toBe('SJ BJ');
+    expect(doudizhuPlugin.parseAction('不出', playLegal)).toBe('PASS');
+    expect(doudizhuPlugin.parseAction('8 8 8 9', playLegal)).toBeNull();
+  });
+
+  it('detects bomb doubling, Spring/Anti-Spring, and 1v2 farmer co-victory', () => {
+    const base = doudizhuPlugin.initState(['red', 'blue', 'green']);
+    // Construct a clean endgame where Blue (Farmer) plays a bomb to win with Green (Farmer) in Anti-Spring
+    const state: DoudizhuState = {
+      ...base,
+      phase: 'playing',
+      landlord: 'red',
+      activeSide: 'blue',
+      baseBid: 2,
+      multiplier: 2,
+      bottomRevealed: true,
+      landlordPlayCount: 1,
+      farmerPlayCount: 0,
+      hands: {
+        red: ['3S', '4H'],
+        blue: ['AS', 'AH', 'AD', 'AC'],
+        green: ['KS', 'QH'],
+      },
+      handCounts: { red: 2, blue: 4, green: 2 },
+      tablePlay: {
+        side: 'red',
+        cards: ['2S'],
+        combo: evaluateDdzCombo(['2'])!,
+        action: '2',
+      },
+      trickLeader: 'red',
+      consecutivePasses: 0,
+    };
+
+    const res = doudizhuPlugin.step(state, { blue: 'A A A A' });
+    expect(res.winner).toBe('blue');
+    expect(res.winnerSides).toEqual(['blue', 'green']);
+    expect(res.nextState.bombCount).toBe(1);
+    expect(res.nextState.isAntiSpring).toBe(true);
+    // Base 2 * 2 (bomb) * 2 (anti-spring) = 8
+    expect(res.nextState.multiplier).toBe(8);
+  });
+
+  it('plays full 3-bot Dou Dizhu matches cleanly to completion', () => {
+    let state = doudizhuPlugin.initState(['red', 'blue', 'green']);
+    let finalRes: ReturnType<typeof doudizhuPlugin.step> | null = null;
+    for (let i = 0; i < doudizhuPlugin.maxTurns; i++) {
+      const side = doudizhuPlugin.getActiveSide(state) as 'red' | 'blue' | 'green';
+      const decision = doudizhuPlugin.chooseDemoAction(state, side);
+      const legal = doudizhuPlugin.getLegalActions(state, side);
+      expect(legal).toContain(decision.action);
+      const res = doudizhuPlugin.step(state, { [side]: decision.action });
+      state = res.nextState;
+      if (res.winner) {
+        finalRes = res;
+        break;
+      }
+    }
+    expect(finalRes?.winner).not.toBeNull();
+    expect(state.phase).toBe('finished');
+    if (finalRes!.winner === state.landlord) {
+      expect(finalRes!.winnerSides).toEqual([state.landlord]);
+    } else {
+      expect(finalRes!.winnerSides).toHaveLength(2);
+      expect(finalRes!.winnerSides).not.toContain(state.landlord);
+    }
   });
 });

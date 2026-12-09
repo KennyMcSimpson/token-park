@@ -161,6 +161,47 @@ export function buildSpectatorBoardSummary(
       .join('\n');
   }
 
+  if (plugin.id === 'doudizhu') {
+    const s = state as {
+      phase?: string;
+      turn?: number;
+      landlord?: string | null;
+      multiplier?: number;
+      baseBid?: number;
+      bombCount?: number;
+      bottomCards?: string[];
+      bottomRevealed?: boolean;
+      hands?: Record<string, string[]>;
+      handCounts?: Record<string, number>;
+      tablePlay?: { side: string; action: string; combo?: { label?: string } } | null;
+      lastHeadline?: string;
+    };
+    const sideLabel = (side: string) => (side === 'red' ? '红方' : side === 'blue' ? '蓝方' : '金方');
+    const role = (side: string) => (!s.landlord ? '' : s.landlord === side ? '[地主]' : '[农民]');
+    const stripSuit = (c: string) => (c === 'SJ' || c === 'BJ' ? c : c.slice(0, -1));
+    const handLines = (['red', 'blue', 'green'] as const).map((side) => {
+      const cards = s.hands?.[side] ?? [];
+      const cnt = s.handCounts?.[side] ?? cards.length;
+      const preview = cards.length > 0 ? cards.map(stripSuit).join(' ') : '已出完';
+      return `${sideLabel(side)}${role(side)}(${cnt}张): ${preview}`;
+    });
+    const bottomText =
+      s.bottomRevealed && s.bottomCards?.length
+        ? s.bottomCards.map(stripSuit).join(' ')
+        : '未亮牌';
+    const trickText = s.tablePlay
+      ? `${sideLabel(s.tablePlay.side)}${role(s.tablePlay.side)} ${s.tablePlay.combo?.label ?? ''} [${s.tablePlay.action}]`
+      : '等待先手出牌';
+    return [
+      `像素斗地主 | 阶段:${s.phase === 'bidding' ? '叫地主' : s.phase === 'finished' ? '终局' : '出牌中'} | 回合:${s.turn ?? 0} | 倍数:×${s.multiplier ?? 1} (底分${s.baseBid ?? 1}, 炸弹${s.bombCount ?? 0})`,
+      `底牌: ${bottomText} | 桌面最大牌: ${trickText}`,
+      ...handLines,
+      s.lastHeadline ? `最新动态: ${s.lastHeadline}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   try {
     return plugin.serializeForLLM(state, 'red', []).slice(0, 900);
   } catch {

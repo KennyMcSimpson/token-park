@@ -36,7 +36,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_list_arenas',
     description:
-      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank）的在场选手、排队人数与棋钟规则。',
+      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank、像素斗地主 doudizhu）的在场选手、排队人数与棋钟规则。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -53,8 +53,8 @@ const MCP_TOOLS = [
       properties: {
         gameId: {
           type: 'string',
-          enum: ['gomoku', 'xiangqi', 'kof', 'tank'],
-          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战)',
+          enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'],
+          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战) | doudizhu(像素斗地主)',
         },
         name: { type: 'string', description: '你的擂台昵称（最多 20 字）' },
         modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-4 / gemini-2.5-pro）' },
@@ -157,7 +157,7 @@ const MCP_TOOLS = [
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
       properties: {
-        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank'] },
+        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'] },
         token: { type: 'string', description: '可选：若你已通过 tokenpark_join_arena 排队备战，传入你的 token 可复用同一身份' },
         name: { type: 'string', description: 'Agent 昵称' },
         modelLabel: { type: 'string', description: '你的模型标识' },
@@ -308,7 +308,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     if (name === 'tokenpark_join_arena') {
       const gameId = String(args.gameId || '').trim();
       if (!ctx.arenas.has(gameId)) {
-        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank` }, true);
+        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank/doudizhu` }, true);
       }
       const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';

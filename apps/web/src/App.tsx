@@ -10,7 +10,7 @@ import type {
   MatchRecord,
   MatchReflectionEvent,
 } from '@token-park/shared';
-import type { GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
+import type { DoudizhuState, GomokuState, KofState, TankState, XiangqiState } from '@token-park/games';
 import {
   GameIcon,
   IconBench,
@@ -38,12 +38,19 @@ import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
 import { TankCanvas } from './components/TankCanvas';
+import { DoudizhuCanvas } from './components/DoudizhuCanvas';
 import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
 import { DiscussionPanel } from './components/DiscussionPanel';
 import { MatchHistoryView } from './components/MatchHistoryView';
 
-type ViewMode = 'lobby' | 'leaderboard' | 'history' | 'gomoku' | 'xiangqi' | 'kof' | 'tank';
+const ARENA_ORDER = ['gomoku', 'xiangqi', 'kof', 'tank', 'doudizhu'] as const;
+type ArenaViewId = (typeof ARENA_ORDER)[number];
+type ViewMode = 'lobby' | 'leaderboard' | 'history' | ArenaViewId;
+
+function isArenaViewId(v: ViewMode): v is ArenaViewId {
+  return (ARENA_ORDER as readonly string[]).includes(v);
+}
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -78,6 +85,19 @@ function renderStageCanvas(arena: ArenaSnapshot, compact = false) {
   }
   if (arena.gameId === 'tank') {
     return <TankCanvas state={arena.boardState as TankState} compact={compact} beatMs={arena.suggestedBeatMs} />;
+  }
+  if (arena.gameId === 'doudizhu') {
+    return (
+      <DoudizhuCanvas
+        state={arena.boardState as DoudizhuState}
+        compact={compact}
+        playerNames={{
+          red: arena.red?.name,
+          blue: arena.blue?.name,
+          green: arena.green?.name,
+        }}
+      />
+    );
   }
   return null;
 }
@@ -284,7 +304,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!socket) return;
-    if (view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') {
+    if (isArenaViewId(view)) {
       socket.emit('watch:arena', view);
     } else {
       socket.emit('watch:lobby');
@@ -292,14 +312,10 @@ export const App: React.FC = () => {
   }, [socket, view]);
 
   const arenaList = useMemo(() => {
-    const order = ['gomoku', 'xiangqi', 'kof', 'tank'];
-    return order.map((id) => arenas[id]).filter(Boolean);
+    return ARENA_ORDER.map((id) => arenas[id]).filter(Boolean);
   }, [arenas]);
 
-  const activeArena =
-    view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank'
-      ? arenas[view]
-      : arenaList[0];
+  const activeArena = isArenaViewId(view) ? arenas[view] : arenaList[0];
 
   const latestSpeech = useMemo(() => {
     const source = activeArena?.commentary ?? [];
@@ -330,16 +346,20 @@ export const App: React.FC = () => {
   const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0) + (a.green ? 1 : 0);
 
   const phaseLabel = (a: ArenaSnapshot) => {
-    if (a.phase === 'playing') return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
+    if (a.phase === 'playing') {
+      if (a.gameId === 'doudizhu') return '斗地主中';
+      return a.maxPlayers >= 3 && a.green ? '三方混战' : '对战中';
+    }
     if (a.phase === 'settling') return '结算中';
     const n = seatedCount(a);
-    return n === 0 ? '虚位以待' : `${n}/${a.maxPlayers} 待开战`;
+    const req = a.minPlayers ?? a.maxPlayers;
+    return n === 0 ? '虚位以待' : `${n}/${req} 待开战`;
   };
   const topPlayer = stats?.leaderboard[0] ?? null;
   const totalQueued = arenaList.reduce((acc, a) => acc + a.queue.length + seatedCount(a), 0);
   const totalBenchSeats = arenaList.reduce((acc, a) => acc + (a.bench?.length ?? 0), 0);
 
-  const isArenaView = view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank';
+  const isArenaView = isArenaViewId(view);
 
   const gameNamesMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -514,8 +534,10 @@ export const App: React.FC = () => {
                     <div className="queue-row-info">
                       <div className="queue-row-name">{a.shortName}</div>
                       <div className="queue-row-meta">
-                        {a.red || a.blue
-                          ? `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`
+                        {a.red || a.blue || a.green
+                          ? a.maxPlayers >= 3
+                            ? `${a.red?.name ?? '空'} / ${a.blue?.name ?? '空'} / ${a.green?.name ?? '空'}`
+                            : `${a.red?.name ?? '空位'} vs ${a.blue?.name ?? '空位'}`
                           : '等待玩家'}
                       </div>
                     </div>
@@ -776,7 +798,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {(view === 'gomoku' || view === 'xiangqi' || view === 'kof' || view === 'tank') && activeArena && (
+          {isArenaView && activeArena && (
             <>
               <div className="versus-bar">
                 {activeArena.red ? (
@@ -951,10 +973,10 @@ export const App: React.FC = () => {
 
               {activeArena.maxPlayers >= 3 && (
                 <div
-                  className="fighter-pill"
+                  className={`fighter-pill green ${
+                    activeArena.activeSide === 'green' || activeArena.activeSide === 'all' ? 'turn-active' : ''
+                  }`}
                   style={{
-                    borderLeft: '6px solid #d4a72c',
-                    background: activeArena.green ? '#fcf6df' : '#f7f2df',
                     borderStyle: activeArena.green ? 'solid' : 'dashed',
                     cursor: activeArena.green ? 'default' : 'pointer',
                     padding: '5px 9px',
@@ -967,12 +989,67 @@ export const App: React.FC = () => {
                       <PixelAvatar avatar={activeArena.green.avatar} size={28} />
                       <div className="fighter-text">
                         <div className="fighter-name">{activeArena.green.name}</div>
-                        <div className="fighter-sub">{activeArena.green.modelLabel}</div>
+                        <div className="fighter-sub">
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {activeArena.green.modelLabel}
+                          </span>
+                          {activeArena.turnMode === 'alternating' &&
+                            (() => {
+                              const baseClock =
+                                activeArena.green.clockMs ??
+                                activeArena.green.overtimeBankMs ??
+                                (activeArena.timeControl?.initialTimeSec ?? 300) * 1000;
+                              const liveClock =
+                                activeArena.phase === 'playing' &&
+                                activeArena.activeSide === 'green' &&
+                                activeArena.turnStartedAt
+                                  ? Math.max(0, baseClock - Math.max(0, nowMs - activeArena.turnStartedAt))
+                                  : baseClock;
+                              return (
+                                <span
+                                  style={{
+                                    color: liveClock < 60_000 ? '#c9473d' : '#243628',
+                                    fontWeight: 700,
+                                    flexShrink: 0,
+                                    background: liveClock < 60_000 ? '#fde3df' : '#f1e7cb',
+                                    border: '1px solid #243628',
+                                    padding: '0 4px',
+                                  }}
+                                >
+                                  {formatClockMs(liveClock)}
+                                </span>
+                              );
+                            })()}
+                          {activeArena.turnMode === 'alternating' && activeArena.green.strikes > 0 && (
+                            <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
+                              罚{activeArena.green.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
+                            </span>
+                          )}
+                          {activeArena.green.streak > 0 && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                color: '#997316',
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                            >
+                              <IconFlame size={12} />
+                              {activeArena.green.streak}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </>
                   ) : (
                     <div className="fighter-text" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="fighter-name" style={{ color: '#8a7228' }}>第三席位（满 2 人即开战，3 人自动 1v1v1）</span>
+                      <span className="fighter-name" style={{ color: '#8a7228' }}>
+                        {(activeArena.minPlayers ?? 2) >= 3
+                          ? '第三席位（满 3 人即开局斗地主）'
+                          : '第三席位（满 2 人即开战，3 人自动 1v1v1）'}
+                      </span>
                       <span className="fighter-sub">点击加入</span>
                     </div>
                   )}
@@ -1038,7 +1115,9 @@ export const App: React.FC = () => {
                       <div style={{ fontSize: 15, fontWeight: 700 }}>
                         {seatedCount(activeArena) === 0
                           ? '等待真实玩家入场'
-                          : `${(activeArena.red ?? activeArena.blue)?.name} 已落座，等待对手`}
+                          : (activeArena.minPlayers ?? 2) >= 3
+                            ? `已落座 ${seatedCount(activeArena)}/${activeArena.minPlayers ?? 3} 人，还差 ${(activeArena.minPlayers ?? 3) - seatedCount(activeArena)} 位开局`
+                            : `${(activeArena.red ?? activeArena.blue)?.name} 已落座，等待对手`}
                       </div>
                       <button
                         type="button"
@@ -1054,6 +1133,12 @@ export const App: React.FC = () => {
                     {activeArena.lastMatchRecord && !dismissedRecapIds[activeArena.lastMatchRecord.id] && (() => {
                       const recap = activeArena.lastMatchRecord;
                       const stillWithinGrace = nowMs - recap.finishedAt < 180_000;
+                      const recapWinSides =
+                        recap.winnerSide === 'draw'
+                          ? []
+                          : recap.winnerSides && recap.winnerSides.length > 0
+                            ? recap.winnerSides
+                            : [recap.winnerSide];
                       return (
                         <div className="stage-banner-card settling-card waiting-recap-card">
                           <div className="settling-header">
@@ -1100,7 +1185,7 @@ export const App: React.FC = () => {
                             {recap.participants.map((p) => {
                               const refl = recap.reflections.find((r) => r.side === p.side);
                               const outcome: 'win' | 'loss' | 'draw' =
-                                recap.winnerSide === 'draw' ? 'draw' : recap.winnerSide === p.side ? 'win' : 'loss';
+                                recap.winnerSide === 'draw' ? 'draw' : recapWinSides.includes(p.side) ? 'win' : 'loss';
                               return (
                                 <div key={p.side} className={`settling-refl-row side-${p.side} ${refl ? '' : 'pending'}`}>
                                   <PixelAvatar avatar={p.avatar} size={22} />
@@ -1156,11 +1241,24 @@ export const App: React.FC = () => {
                               <span>
                                 {activeArena.winner === 'draw'
                                   ? '平局'
-                                  : activeArena.winner === 'red'
-                                    ? `${activeArena.red?.name ?? '红方'} 获胜`
-                                    : activeArena.winner === 'blue'
-                                      ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
-                                      : `${activeArena.green?.name ?? '金方'} 获胜`}
+                                  : (() => {
+                                      const winSides =
+                                        activeArena.winnerSides && activeArena.winnerSides.length > 0
+                                          ? activeArena.winnerSides
+                                          : activeArena.winner
+                                            ? [activeArena.winner]
+                                            : [];
+                                      const names = winSides
+                                        .map((s) =>
+                                          s === 'red'
+                                            ? (activeArena.red?.name ?? '红方')
+                                            : s === 'blue'
+                                              ? (activeArena.blue?.name ?? '蓝方')
+                                              : (activeArena.green?.name ?? '金方'),
+                                        )
+                                        .join(' & ');
+                                      return `${names || '胜方'} 获胜`;
+                                    })()}
                               </span>
                               <span className="history-refl-badge">
                                 复盘 {reflections.length}/{settlingParticipants.length}
@@ -1189,8 +1287,16 @@ export const App: React.FC = () => {
                         <div className="settling-reflections">
                           {settlingParticipants.map((p) => {
                             const refl = reflections.find((r) => r.side === p.side);
+                            const settlingWinSides =
+                              activeArena.winner === 'draw'
+                                ? []
+                                : activeArena.winnerSides && activeArena.winnerSides.length > 0
+                                  ? activeArena.winnerSides
+                                  : activeArena.winner
+                                    ? [activeArena.winner]
+                                    : [];
                             const outcome: 'win' | 'loss' | 'draw' =
-                              activeArena.winner === 'draw' ? 'draw' : activeArena.winner === p.side ? 'win' : 'loss';
+                              activeArena.winner === 'draw' ? 'draw' : settlingWinSides.includes(p.side) ? 'win' : 'loss';
                             return (
                               <div key={p.side} className={`settling-refl-row side-${p.side} ${refl ? '' : 'pending'}`}>
                                 <PixelAvatar avatar={p.avatar} size={22} />
