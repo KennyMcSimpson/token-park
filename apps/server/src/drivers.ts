@@ -28,6 +28,12 @@ export interface DriverPostMatchResult {
   error?: string;
 }
 
+export interface TurnClockMeta {
+  remainingClockMs?: number;
+  incrementSec?: number;
+  stepTimeoutSec?: number;
+}
+
 export interface AgentDriver {
   readonly id: string;
   readonly name: string;
@@ -45,9 +51,20 @@ export interface AgentDriver {
     matchId: string,
     turn: number,
     timeoutMs?: number,
+    clockMeta?: TurnClockMeta,
   ): Promise<DriverTurnResult>;
   requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null>;
   dispose(): void;
+}
+
+function appendClockPrompt(prompt: string, clockMeta?: TurnClockMeta): string {
+  if (!clockMeta || typeof clockMeta.remainingClockMs !== 'number') return prompt;
+  const totalSec = Math.max(0, Math.ceil(clockMeta.remainingClockMs / 1000));
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  const inc = clockMeta.incrementSec ?? 0;
+  const stepCap = clockMeta.stepTimeoutSec ?? 180;
+  return `${prompt}\n[Chess Clock / 棋钟] Remaining main time: ${mm}:${ss} (+${inc}s/move increment, single-move cap ${stepCap}s; flag-fall loses immediately).`;
 }
 
 const PRIVATE_HOST_PATTERNS = [
@@ -191,6 +208,7 @@ export class ByokDriver implements AgentDriver {
     _matchId?: string,
     _turn?: number,
     timeoutMs?: number,
+    clockMeta?: TurnClockMeta,
   ): Promise<DriverTurnResult> {
     const start = Date.now();
     if (!this.apiKey || !this.alive) {
@@ -198,7 +216,7 @@ export class ByokDriver implements AgentDriver {
     }
 
     const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
-    const prompt = plugin.serializeForLLM(state, side, legalActions);
+    const prompt = appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
@@ -491,6 +509,7 @@ export class WsAgentDriver implements AgentDriver {
     matchId: string,
     turn: number,
     timeoutMs?: number,
+    clockMeta?: TurnClockMeta,
   ): Promise<DriverTurnResult> {
     if (!this.socket.connected) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' };
@@ -503,9 +522,12 @@ export class WsAgentDriver implements AgentDriver {
       side,
       turn,
       timeoutMs: effectiveTimeout,
+      ...(typeof clockMeta?.remainingClockMs === 'number'
+        ? { remainingClockMs: clockMeta.remainingClockMs, incrementSec: clockMeta.incrementSec }
+        : {}),
       state,
       legalActions,
-      prompt: plugin.serializeForLLM(state, side, legalActions),
+      prompt: appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta),
     };
 
     return new Promise<DriverTurnResult>((resolve) => {
@@ -637,6 +659,8 @@ export class HttpPollAgentDriver implements AgentDriver {
   private pendingTurnReq: TurnRequestPayload | null = null;
   private pendingTurnResolve: ((res: DriverTurnResult) => void) | null = null;
   private pendingTurnStart = 0;
+  private pendingTurnDelivered = false;
+  private onTurnPickedUp: (() => void) | null = null;
 
   private pendingPostMatchReq: PostMatchRequestPayload | null = null;
   private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
@@ -651,7 +675,8 @@ export class HttpPollAgentDriver implements AgentDriver {
     public readonly modelLabel: string,
     public readonly avatar: AvatarId,
     public readonly gameId: string,
-    private readonly idleTtlMs = 180_000,
+    private readonly idleTtlMs = 360_000,
+    private readonly pickupTimeoutMs = 45_000,
   ) {}
 
   get socketId(): string {
@@ -692,6 +717,10 @@ export class HttpPollAgentDriver implements AgentDriver {
   private nextReadyEvent(includeState: boolean): HttpPollEvent | null {
     if (!this.alive) return { status: 'disposed' };
     if (this.pendingTurnReq) {
+      if (!this.pendingTurnDelivered) {
+        this.pendingTurnDelivered = true;
+        this.onTurnPickedUp?.();
+      }
       const { state, ...rest } = this.pendingTurnReq;
       return {
         status: 'turn',
@@ -771,6 +800,7 @@ export class HttpPollAgentDriver implements AgentDriver {
     matchId: string,
     turn: number,
     timeoutMs?: number,
+    clockMeta?: TurnClockMeta,
   ): Promise<DriverTurnResult> {
     if (!this.isConnected()) {
       return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' };
@@ -783,26 +813,57 @@ export class HttpPollAgentDriver implements AgentDriver {
       side,
       turn,
       timeoutMs: effectiveTimeout,
+      ...(typeof clockMeta?.remainingClockMs === 'number'
+        ? { remainingClockMs: clockMeta.remainingClockMs, incrementSec: clockMeta.incrementSec }
+        : {}),
       state,
       legalActions,
-      prompt: plugin.serializeForLLM(state, side, legalActions),
+      prompt: appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta),
     };
 
     return new Promise<DriverTurnResult>((resolve) => {
       this.pendingTurnReq = req;
       this.pendingTurnStart = Date.now();
+      this.pendingTurnDelivered = false;
 
       let settled = false;
+      let pickupTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = (res: DriverTurnResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (pickupTimer) clearTimeout(pickupTimer);
         if (this.pendingTurnResolve === finish) {
           this.pendingTurnResolve = null;
           this.pendingTurnReq = null;
+          this.onTurnPickedUp = null;
         }
         resolve(res);
       };
+
+      this.onTurnPickedUp = () => {
+        if (pickupTimer) {
+          clearTimeout(pickupTimer);
+          pickupTimer = null;
+        }
+      };
+
+      // Fast offline detection: if an MCP/HTTP Agent never even polls to pick up its turn within 45s, evict cleanly
+      if (this.pickupTimeoutMs > 0 && this.pickupTimeoutMs < effectiveTimeout) {
+        pickupTimer = setTimeout(() => {
+          if (!this.pendingTurnDelivered) {
+            finish({
+              rawAction: '',
+              thought: '',
+              taunt: '',
+              tokens: 0,
+              latencyMs: Date.now() - this.pendingTurnStart,
+              timedOut: true,
+              error: 'Turn pickup timeout',
+            });
+          }
+        }, this.pickupTimeoutMs);
+      }
 
       const timer = setTimeout(() => {
         finish({

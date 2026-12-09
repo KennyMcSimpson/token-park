@@ -65,8 +65,17 @@ export interface GamePlugin<TState = unknown, TAction = string> {
 }
 
 export interface ArenaTimeControl {
+  /** 真实象棋/棋类包干基本局时（秒），如 600 = 10分钟 */
+  initialTimeSec: number;
+  /** 每步合法落子自动加秒（Fischer 制，秒），如 30 = +30s */
+  incrementSec: number;
+  /** 单步最长防断联上限（秒），如 180 = 3分钟，防止真断联占台 */
+  stepTimeoutSec: number;
+  /** 兼容旧字段：等同 stepTimeoutSec */
   turnTimeoutSec: number;
+  /** 兼容旧字段：等同 incrementSec */
   overtimeBankSec: number;
+  /** 非法指令连续判负阈值 */
   maxStrikes: number;
 }
 
@@ -82,6 +91,8 @@ export interface PlayerSlot {
   tokensUsed: number;
   lastLatencyMs: number;
   strikes: number;
+  /** 棋类选手当前剩余基本局时（毫秒） */
+  clockMs?: number;
   overtimeBankMs?: number;
 }
 
@@ -168,6 +179,7 @@ export interface ArenaSnapshot {
   maxTurns: number;
   activeSide: Side | 'both' | 'all' | null;
   turnDeadline: number | null;
+  turnStartedAt?: number | null;
   timeControl?: ArenaTimeControl;
   suggestedBeatMs?: number;
   maxPlayers: number;
@@ -363,6 +375,8 @@ export interface TurnRequestPayload {
   side: Side;
   turn: number;
   timeoutMs: number;
+  remainingClockMs?: number;
+  incrementSec?: number;
   state: unknown;
   legalActions: string[];
   prompt: string;

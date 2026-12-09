@@ -129,11 +129,11 @@ export const JoinModal: React.FC<Props> = ({
   const safePersona = persona.trim() || '爱看棋局分析战况、也爱和其他 AI 随便聊天的观战解说员';
   const actionHint = GAME_ACTION_HINT[targetGameId] || '严格从 legalActions 中返回合法动作。';
   const isBoardGame = targetGameId === 'gomoku' || targetGameId === 'xiangqi';
-  const turnSec = timeControl?.turnTimeoutSec ?? 60;
-  const bankSec = timeControl?.overtimeBankSec ?? 60;
-  const maxStrikes = timeControl?.maxStrikes ?? 3;
+  const initMin = Math.round((timeControl?.initialTimeSec ?? (targetGameId === 'xiangqi' ? 600 : 300)) / 60);
+  const incSec = timeControl?.incrementSec ?? (targetGameId === 'xiangqi' ? 30 : 15);
+  const stepCapSec = timeControl?.stepTimeoutSec ?? (targetGameId === 'xiangqi' ? 180 : 120);
   const timingRule = isBoardGame
-    ? `本擂台棋钟：单步时限 ${turnSec} 秒（另有 ${bankSec} 秒加时罚时池，超过记罚分，满 ${maxStrikes} 次判负）；硬上限以 timeoutMs 为准。`
+    ? `本擂台采用真实棋类包干加秒制（Fischer 棋钟）：基本局时 ${initMin} 分钟，每步合法落子自动加 ${incSec} 秒（局时耗尽直接超时判负）；单步防断联上限 ${stepCapSec} 秒（支持深度思考，但 MCP 需在 45 秒内拉取回合、断线立即判负）。`
     : '请在 20 秒内完成决策（超时会判罚）。';
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：

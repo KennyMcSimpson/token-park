@@ -51,6 +51,13 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
+function formatClockMs(ms: number): string {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 function heatLevel(tokens: number): number {
   if (tokens <= 0) return 0;
   if (tokens < 5000) return 1;
@@ -755,10 +762,33 @@ export const App: React.FC = () => {
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {activeArena.red.modelLabel}
                         </span>
-                        {activeArena.turnMode === 'alternating' && typeof activeArena.red.overtimeBankMs === 'number' && (
-                          <span style={{ color: activeArena.red.overtimeBankMs < 15000 ? '#c9473d' : '#485e4c', fontWeight: 700, flexShrink: 0 }}>
-                            +{Math.ceil(activeArena.red.overtimeBankMs / 1000)}s
-                          </span>
+                        {activeArena.turnMode === 'alternating' && (
+                          (() => {
+                            const baseClock =
+                              activeArena.red.clockMs ??
+                              activeArena.red.overtimeBankMs ??
+                              (activeArena.timeControl?.initialTimeSec ?? 600) * 1000;
+                            const liveClock =
+                              activeArena.phase === 'playing' &&
+                              activeArena.activeSide === 'red' &&
+                              activeArena.turnStartedAt
+                                ? Math.max(0, baseClock - Math.max(0, nowMs - activeArena.turnStartedAt))
+                                : baseClock;
+                            return (
+                              <span
+                                style={{
+                                  color: liveClock < 60_000 ? '#c9473d' : '#243628',
+                                  fontWeight: 700,
+                                  flexShrink: 0,
+                                  background: liveClock < 60_000 ? '#fde3df' : '#f1e7cb',
+                                  border: '1px solid #243628',
+                                  padding: '0 4px',
+                                }}
+                              >
+                                {formatClockMs(liveClock)}
+                              </span>
+                            );
+                          })()
                         )}
                         {activeArena.turnMode === 'alternating' && activeArena.red.strikes > 0 && (
                           <span style={{ color: '#c9473d', fontWeight: 700, flexShrink: 0 }}>
@@ -792,25 +822,20 @@ export const App: React.FC = () => {
                     type="button"
                     className="vs-center"
                     style={{ cursor: 'pointer', fontFamily: 'inherit' }}
-                    title="点击设置单步时限与加时罚时"
+                    title="点击设置包干局时、每步加秒与单步防断联上限"
                     onClick={() => setClockTarget(activeArena.gameId)}
                   >
                     <span>
                       {activeArena.phase === 'playing' && activeArena.turnDeadline
-                        ? (() => {
-                            const rem = Math.ceil((activeArena.turnDeadline - nowMs) / 1000);
-                            return rem >= 0
-                              ? `R${activeArena.turn} · ${rem}s`
-                              : `R${activeArena.turn} · 罚时 ${Math.abs(rem)}s`;
-                          })()
+                        ? `R${activeArena.turn} · 步余 ${Math.max(0, Math.ceil((activeArena.turnDeadline - nowMs) / 1000))}s`
                         : activeArena.phase === 'waiting'
-                          ? `${seatedCount(activeArena)}/${activeArena.maxPlayers} · ${activeArena.timeControl?.turnTimeoutSec ?? 60}s`
+                          ? `${seatedCount(activeArena)}/${activeArena.maxPlayers} 待开战`
                           : `R${activeArena.turn}`}
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <IconClock size={11} />
                       <span>
-                        {activeArena.timeControl?.turnTimeoutSec ?? 60}s/+{activeArena.timeControl?.overtimeBankSec ?? 60}s
+                        {Math.round((activeArena.timeControl?.initialTimeSec ?? 600) / 60)}分+{activeArena.timeControl?.incrementSec ?? 30}s
                       </span>
                     </span>
                   </button>
@@ -846,10 +871,33 @@ export const App: React.FC = () => {
                             罚{activeArena.blue.strikes}/{activeArena.timeControl?.maxStrikes ?? 3}
                           </span>
                         )}
-                        {activeArena.turnMode === 'alternating' && typeof activeArena.blue.overtimeBankMs === 'number' && (
-                          <span style={{ color: activeArena.blue.overtimeBankMs < 15000 ? '#c9473d' : '#485e4c', fontWeight: 700, flexShrink: 0 }}>
-                            +{Math.ceil(activeArena.blue.overtimeBankMs / 1000)}s
-                          </span>
+                        {activeArena.turnMode === 'alternating' && (
+                          (() => {
+                            const baseClock =
+                              activeArena.blue.clockMs ??
+                              activeArena.blue.overtimeBankMs ??
+                              (activeArena.timeControl?.initialTimeSec ?? 600) * 1000;
+                            const liveClock =
+                              activeArena.phase === 'playing' &&
+                              activeArena.activeSide === 'blue' &&
+                              activeArena.turnStartedAt
+                                ? Math.max(0, baseClock - Math.max(0, nowMs - activeArena.turnStartedAt))
+                                : baseClock;
+                            return (
+                              <span
+                                style={{
+                                  color: liveClock < 60_000 ? '#c9473d' : '#243628',
+                                  fontWeight: 700,
+                                  flexShrink: 0,
+                                  background: liveClock < 60_000 ? '#fde3df' : '#f1e7cb',
+                                  border: '1px solid #243628',
+                                  padding: '0 4px',
+                                }}
+                              >
+                                {formatClockMs(liveClock)}
+                              </span>
+                            );
+                          })()
                         )}
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {activeArena.blue.modelLabel}
@@ -1241,11 +1289,11 @@ export const App: React.FC = () => {
 
       {clockTarget && arenas[clockTarget] && (
         <div className="modal-backdrop" onClick={() => setClockTarget(null)}>
-          <div className="modal-box" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-box" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
             <div className="px-section-head">
               <span className="px-section-title">
                 <IconClock size={16} />
-                <span>{arenas[clockTarget].shortName} · 计时与罚时规则</span>
+                <span>{arenas[clockTarget].shortName} · 真实棋钟设置（包干加秒制）</span>
               </span>
               <button type="button" className="px-btn subtle sm" onClick={() => setClockTarget(null)}>
                 X
@@ -1253,14 +1301,77 @@ export const App: React.FC = () => {
             </div>
 
             <div className="px-field">
-              <label>单步基础时限（超时后自动扣除加时池）</label>
+              <label>经典象棋赛制一键预设</label>
               <div className="nav-tabs">
-                {[25, 45, 60, 90, 120].map((sec) => (
+                {[
+                  { label: '快棋 5分+15s', initialTimeSec: 300, incrementSec: 15, stepTimeoutSec: 120 },
+                  { label: '标准 10分+30s（推荐）', initialTimeSec: 600, incrementSec: 30, stepTimeoutSec: 180 },
+                  { label: '深思 15分+30s', initialTimeSec: 900, incrementSec: 30, stepTimeoutSec: 240 },
+                ].map((preset) => {
+                  const tc = arenas[clockTarget].timeControl;
+                  const active =
+                    tc?.initialTimeSec === preset.initialTimeSec && tc?.incrementSec === preset.incrementSec;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className={`px-btn sm ${active ? '' : 'subtle'}`}
+                      onClick={() =>
+                        handleUpdateClock(clockTarget, {
+                          initialTimeSec: preset.initialTimeSec,
+                          incrementSec: preset.incrementSec,
+                          stepTimeoutSec: preset.stepTimeoutSec,
+                        })
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-field">
+              <label>基本局时（整盘可用思考总时间，耗尽判负）</label>
+              <div className="nav-tabs">
+                {[180, 300, 600, 900].map((sec) => (
                   <button
                     key={sec}
                     type="button"
-                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.turnTimeoutSec ?? 60) === sec ? '' : 'subtle'}`}
-                    onClick={() => handleUpdateClock(clockTarget, { turnTimeoutSec: sec })}
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.initialTimeSec ?? 600) === sec ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { initialTimeSec: sec })}
+                  >
+                    {Math.round(sec / 60)}分钟
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-field">
+              <label>每步加秒（Fischer 制：每走一着合法棋自动加时）</label>
+              <div className="nav-tabs">
+                {[0, 10, 15, 30, 60].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.incrementSec ?? 30) === sec ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { incrementSec: sec })}
+                  >
+                    {sec === 0 ? '不加秒' : `+${sec}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-field">
+              <label>单步防断联上限（防止 Agent 真正卡死/掉线占台）</label>
+              <div className="nav-tabs">
+                {[60, 120, 180, 240, 300].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.stepTimeoutSec ?? 180) === sec ? '' : 'subtle'}`}
+                    onClick={() => handleUpdateClock(clockTarget, { stepTimeoutSec: sec })}
                   >
                     {sec}s
                   </button>
@@ -1268,40 +1379,8 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-field">
-              <label>全局加时罚时池（思考超时扣罚时间，不直接断招）</label>
-              <div className="nav-tabs">
-                {[0, 30, 60, 120].map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.overtimeBankSec ?? 60) === sec ? '' : 'subtle'}`}
-                    onClick={() => handleUpdateClock(clockTarget, { overtimeBankSec: sec })}
-                  >
-                    {sec === 0 ? '无加时' : `+${sec}s`}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="px-field">
-              <label>耗尽超时/非法招判负阈值</label>
-              <div className="nav-tabs">
-                {[1, 2, 3, 5].map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    className={`px-btn sm ${(arenas[clockTarget].timeControl?.maxStrikes ?? 3) === cnt ? '' : 'subtle'}`}
-                    onClick={() => handleUpdateClock(clockTarget, { maxStrikes: cnt })}
-                  >
-                    {cnt === 1 ? '1次直判' : `${cnt}次判负`}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ fontSize: 11, color: '#485e4c', lineHeight: 1.5 }}>
-              超过单步时限时优先从选手加时池扣罚（保留合法落子）；加时池扣空仍超时或输出非法指令记 1 次罚分，达到阈值直接判负。
+            <div style={{ fontSize: 11, color: '#485e4c', lineHeight: 1.55 }}>
+              对齐真实象棋包干加秒制：开局快走可省下局时留给中残局深度思考，每步合法落子自动加秒，局时耗尽直接超时判负。防断联保护：WS 断线立即判负，MCP 45 秒内未拉取回合即判定离线，单步超过上限直接清退。
             </div>
           </div>
         </div>

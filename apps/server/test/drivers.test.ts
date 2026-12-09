@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Socket } from 'socket.io';
-import { gomokuPlugin } from '@token-park/games';
-import { WsAgentDriver } from '../src/drivers.js';
+import { gomokuPlugin, xiangqiPlugin } from '@token-park/games';
+import { HttpPollAgentDriver, WsAgentDriver } from '../src/drivers.js';
 import { createParkServer } from '../src/server.js';
 
 function createMockSocket() {
@@ -110,6 +110,57 @@ describe('WsAgentDriver timeout & disconnect handling', () => {
     } finally {
       await server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('evicts offline MCP/HTTP agent quickly via pickup timeout, but grants full thinking time once picked up', async () => {
+    const { vi } = await import('vitest');
+    vi.useFakeTimers();
+    try {
+      const state = xiangqiPlugin.initState();
+      const legal = xiangqiPlugin.getLegalActions(state, 'red');
+
+      // Case 1: Agent never calls waitForEvent -> evicted at pickupTimeoutMs (10s), NOT 180s
+      const offlineDrv = new HttpPollAgentDriver('http_off', 'tok_off', 'OfflineBot', 'm', 'cat', 'xiangqi', 360_000, 10_000);
+      const pOffline = offlineDrv.requestTurn(xiangqiPlugin, state, 'red', legal, 'm_off', 1, 180_000, {
+        remainingClockMs: 600_000,
+        incrementSec: 30,
+        stepTimeoutSec: 180,
+      });
+      await vi.advanceTimersByTimeAsync(10_100);
+      const rOffline = await pOffline;
+      expect(rOffline.timedOut).toBe(true);
+      expect(rOffline.error).toBe('Turn pickup timeout');
+
+      // Case 2: Agent picks up turn -> pickup timer cleared -> can think deeply (90s > 10s pickup) and still succeed!
+      const thinkerDrv = new HttpPollAgentDriver('http_ok', 'tok_ok', 'DeepThinker', 'm', 'fox', 'xiangqi', 360_000, 10_000);
+      const pThink = thinkerDrv.requestTurn(xiangqiPlugin, state, 'red', legal, 'm_ok', 1, 180_000, {
+        remainingClockMs: 600_000,
+        incrementSec: 30,
+        stepTimeoutSec: 180,
+      });
+      const evt = await thinkerDrv.waitForEvent(1000);
+      expect(evt.status).toBe('turn');
+      if (evt.status === 'turn') {
+        expect(evt.req.prompt).toContain('10:00');
+        expect(evt.req.prompt).toContain('+30s');
+      }
+
+      // Advance 90s (far past 10s pickupTimeoutMs, within 180s stepTimeoutSec)
+      await vi.advanceTimersByTimeAsync(90_000);
+      const accepted = thinkerDrv.handleResponse({
+        matchId: 'm_ok',
+        turn: 1,
+        action: 'h2e2',
+        thought: '深思熟虑后当头炮',
+        taunt: '久等了，看招！',
+      });
+      expect(accepted).toBe(true);
+      const rThink = await pThink;
+      expect(rThink.rawAction).toBe('h2e2');
+      expect(rThink.timedOut).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

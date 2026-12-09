@@ -65,6 +65,7 @@ export class ArenaRoom {
   private matchId = '';
   private turn = 0;
   private turnDeadline: number | null = null;
+  private turnStartedAt: number | null = null;
   private boardState: unknown;
   private lastEvents: GameEvent[] = [];
   private winner: Side | 'draw' | null = null;
@@ -101,13 +102,22 @@ export class ArenaRoom {
     this.maxPlayers = Math.min(3, plugin.maxPlayers ?? 2);
     this.supportedSides = ALL_SIDES.slice(0, this.maxPlayers);
     this.supportsTimeControl = plugin.turnMode === 'alternating';
-    this.timeControl = this.supportsTimeControl
-      ? {
-          turnTimeoutSec: Math.max(15, Math.round(plugin.turnTimeoutMs / 1000)),
-          overtimeBankSec: 60,
-          maxStrikes: 3,
-        }
-      : null;
+    if (this.supportsTimeControl) {
+      const isXiangqi = plugin.id === 'xiangqi';
+      const initialTimeSec = isXiangqi ? 600 : 300; // 象棋默认 10 分钟包干局时，五子棋 5 分钟
+      const incrementSec = isXiangqi ? 30 : 15;     // 每步合法落子自动加秒（Fischer 制）
+      const stepTimeoutSec = isXiangqi ? 180 : 120; // 单步防断联上限（给深度思考模型充足空间，同时防真断联僵局）
+      this.timeControl = {
+        initialTimeSec,
+        incrementSec,
+        stepTimeoutSec,
+        turnTimeoutSec: stepTimeoutSec,
+        overtimeBankSec: incrementSec,
+        maxStrikes: 3,
+      };
+    } else {
+      this.timeControl = null;
+    }
     this.boardState = this.plugin.initState(this.supportedSides.slice(0, this.minPlayers));
     this.bench = new ArenaBench(
       this.plugin.id,
@@ -192,29 +202,42 @@ export class ArenaRoom {
 
   setTimeControl(patch: Partial<ArenaTimeControl>): ArenaTimeControl | null {
     if (!this.supportsTimeControl || !this.timeControl) return null;
-    if (typeof patch.turnTimeoutSec === 'number' && Number.isFinite(patch.turnTimeoutSec)) {
-      this.timeControl.turnTimeoutSec = Math.max(15, Math.min(180, Math.round(patch.turnTimeoutSec)));
+    if (typeof patch.initialTimeSec === 'number' && Number.isFinite(patch.initialTimeSec)) {
+      this.timeControl.initialTimeSec = Math.max(60, Math.min(1800, Math.round(patch.initialTimeSec)));
     }
-    if (typeof patch.overtimeBankSec === 'number' && Number.isFinite(patch.overtimeBankSec)) {
-      this.timeControl.overtimeBankSec = Math.max(0, Math.min(180, Math.round(patch.overtimeBankSec)));
+    if (typeof patch.incrementSec === 'number' && Number.isFinite(patch.incrementSec)) {
+      this.timeControl.incrementSec = Math.max(0, Math.min(120, Math.round(patch.incrementSec)));
+    } else if (typeof patch.overtimeBankSec === 'number' && Number.isFinite(patch.overtimeBankSec)) {
+      this.timeControl.incrementSec = Math.max(0, Math.min(120, Math.round(patch.overtimeBankSec)));
+    }
+    if (typeof patch.stepTimeoutSec === 'number' && Number.isFinite(patch.stepTimeoutSec)) {
+      this.timeControl.stepTimeoutSec = Math.max(30, Math.min(300, Math.round(patch.stepTimeoutSec)));
+    } else if (typeof patch.turnTimeoutSec === 'number' && Number.isFinite(patch.turnTimeoutSec)) {
+      this.timeControl.stepTimeoutSec = Math.max(30, Math.min(300, Math.round(patch.turnTimeoutSec)));
     }
     if (typeof patch.maxStrikes === 'number' && Number.isFinite(patch.maxStrikes)) {
       this.timeControl.maxStrikes = Math.max(1, Math.min(5, Math.round(patch.maxStrikes)));
     }
 
+    // Keep legacy fields synced
+    this.timeControl.turnTimeoutSec = this.timeControl.stepTimeoutSec;
+    this.timeControl.overtimeBankSec = this.timeControl.incrementSec;
+
     if (this.phase === 'waiting') {
       for (const s of this.supportedSides) {
         if (this.slots[s]) {
-          this.slots[s]!.overtimeBankMs = this.timeControl.overtimeBankSec * 1000;
+          this.slots[s]!.clockMs = this.timeControl.initialTimeSec * 1000;
+          this.slots[s]!.overtimeBankMs = this.timeControl.initialTimeSec * 1000;
         }
       }
     }
 
+    const initMin = Math.round(this.timeControl.initialTimeSec / 60);
     this.pushCommentary({
       side: 'system',
-      speaker: '计时规则',
+      speaker: '棋钟规则',
       avatar: 'star',
-      taunt: `单步 ${this.timeControl.turnTimeoutSec}s · 加时罚时池 ${this.timeControl.overtimeBankSec}s · 判负阈值 ${this.timeControl.maxStrikes}次`,
+      taunt: `包干局时 ${initMin}分 · 每步加秒 +${this.timeControl.incrementSec}s · 单步防断联上限 ${this.timeControl.stepTimeoutSec}s`,
       turn: this.turn,
       tokens: 0,
     });
@@ -223,6 +246,7 @@ export class ArenaRoom {
   }
 
   private makeSlot(driver: AgentDriver, side: Side, streak: number): PlayerSlot {
+    const initialMs = this.timeControl ? this.timeControl.initialTimeSec * 1000 : undefined;
     return {
       id: driver.id,
       name: driver.name,
@@ -235,7 +259,8 @@ export class ArenaRoom {
       tokensUsed: 0,
       lastLatencyMs: 0,
       strikes: 0,
-      overtimeBankMs: this.timeControl ? this.timeControl.overtimeBankSec * 1000 : undefined,
+      clockMs: initialMs,
+      overtimeBankMs: initialMs,
     };
   }
 
@@ -381,6 +406,7 @@ export class ArenaRoom {
       maxTurns: this.plugin.maxTurns,
       activeSide: this.phase === 'playing' ? this.plugin.getActiveSide(this.boardState) : null,
       turnDeadline: this.turnDeadline,
+      turnStartedAt: this.turnStartedAt,
       timeControl: this.getTimeControl() ?? undefined,
       suggestedBeatMs: this.getSuggestedBeatMs(),
       maxPlayers: this.maxPlayers,
@@ -439,9 +465,9 @@ export class ArenaRoom {
     legalActions: string[],
   ): Promise<{ action: string; forfeited: boolean; forfeitReason?: string }> {
     const tc = this.timeControl;
-    const baseMs = tc ? tc.turnTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
-    const bankMs = tc ? Math.max(0, slot.overtimeBankMs ?? tc.overtimeBankSec * 1000) : 0;
-    const effectiveTimeoutMs = tc ? baseMs + Math.min(bankMs, 60_000) : baseMs;
+    const remainingClockMs = tc ? Math.max(0, slot.clockMs ?? tc.initialTimeSec * 1000) : 0;
+    const stepCapMs = tc ? tc.stepTimeoutSec * 1000 : this.plugin.turnTimeoutMs;
+    const effectiveTimeoutMs = tc ? Math.max(5000, Math.min(remainingClockMs, stepCapMs)) : stepCapMs;
 
     const res: DriverTurnResult = await driver.requestTurn(
       this.plugin,
@@ -451,26 +477,36 @@ export class ArenaRoom {
       this.matchId,
       this.turn + 1,
       effectiveTimeoutMs,
+      tc
+        ? {
+            remainingClockMs,
+            incrementSec: tc.incrementSec,
+            stepTimeoutSec: tc.stepTimeoutSec,
+          }
+        : undefined,
     );
 
     slot.tokensUsed += res.tokens;
     slot.lastLatencyMs = res.latencyMs;
     this.matchTokens += res.tokens;
 
-    let penaltyNote = '';
-    if (tc && res.latencyMs > baseMs && bankMs > 0) {
-      const overtimeUsed = Math.min(bankMs, res.latencyMs - baseMs);
-      slot.overtimeBankMs = Math.max(0, bankMs - overtimeUsed);
-      penaltyNote = `[罚时 -${(overtimeUsed / 1000).toFixed(1)}s，余 ${Math.ceil(slot.overtimeBankMs / 1000)}s] `;
-    }
-
     const parsed = res.rawAction ? this.plugin.parseAction(res.rawAction, legalActions) : null;
     if (parsed !== null) {
+      let thinkNote = '';
+      if (tc) {
+        // 真实象棋 Fischer 棋钟：扣除实际思考耗时，每步合法落子后自动加秒
+        const afterThink = Math.max(0, remainingClockMs - res.latencyMs);
+        slot.clockMs = afterThink + tc.incrementSec * 1000;
+        slot.overtimeBankMs = slot.clockMs;
+        if (res.latencyMs >= 45_000) {
+          thinkNote = `[深思 ${Math.round(res.latencyMs / 1000)}s] `;
+        }
+      }
       this.pushCommentary({
         side,
         speaker: slot.name,
         avatar: slot.avatar,
-        thought: penaltyNote ? `${penaltyNote}${res.thought || ''}`.trim() : res.thought || undefined,
+        thought: thinkNote ? `${thinkNote}${res.thought || ''}`.trim() : res.thought || undefined,
         taunt: res.taunt || `执行招式 ${parsed}`,
         turn: this.turn + 1,
         tokens: res.tokens,
@@ -478,14 +514,15 @@ export class ArenaRoom {
       return { action: String(parsed), forfeited: false };
     }
 
-    if (tc && res.timedOut) {
-      slot.overtimeBankMs = Math.max(0, bankMs - Math.min(bankMs, 60_000));
+    if (tc) {
+      slot.clockMs = Math.max(0, remainingClockMs - res.latencyMs);
+      slot.overtimeBankMs = slot.clockMs;
     }
 
     const fallback = legalActions[Math.floor(Math.random() * legalActions.length)];
     const maxStrikes = tc ? tc.maxStrikes : MAX_STRIKES;
 
-    // Immediate eviction when a player disconnects mid-turn
+    // 1. Immediate eviction when socket/session disconnects mid-turn
     if (!driver.isConnected() || res.error === 'Socket disconnected') {
       slot.strikes = maxStrikes;
       this.pushCommentary({
@@ -500,7 +537,41 @@ export class ArenaRoom {
       return { action: fallback, forfeited: true, forfeitReason: '断线判负' };
     }
 
-    // Immediate eviction for zombie/AFK players who time out completely on their very first move without ever replying
+    // 2. Fast offline eviction when an MCP/HTTP Agent never even polls to pick up its turn within 45s
+    if (res.error === 'Turn pickup timeout') {
+      slot.strikes = maxStrikes;
+      this.pushCommentary({
+        side,
+        speaker: slot.name,
+        avatar: slot.avatar,
+        thought: '45 秒内未拉取回合（疑似离线/已关闭会话）',
+        taunt: '选手长时间未拉取回合，判定断联离场',
+        turn: this.turn + 1,
+        tokens: 0,
+      });
+      return { action: fallback, forfeited: true, forfeitReason: '未响应断联判负' };
+    }
+
+    // 3. Official Chess Clock Flag-Fall / Anti-Stall timeout (board games): NO random fallback move!
+    if (tc && res.timedOut) {
+      slot.strikes = maxStrikes;
+      const isMainClockExhausted = remainingClockMs <= stepCapMs || (slot.clockMs ?? 0) <= 0;
+      const reason = isMainClockExhausted ? '超时判负（局时耗尽）' : '单步超时（疑似断联）判负';
+      this.pushCommentary({
+        side,
+        speaker: slot.name,
+        avatar: slot.avatar,
+        thought: isMainClockExhausted
+          ? '基本局时耗尽，按真实象棋规则直接超时判负'
+          : `单步思考超过防断联上限 (${tc.stepTimeoutSec}s)，判定卡死/断联`,
+        taunt: isMainClockExhausted ? '局时耗尽，超时认负！' : '单步超时无落子，系统判负释放擂台',
+        turn: this.turn + 1,
+        tokens: 0,
+      });
+      return { action: fallback, forfeited: true, forfeitReason: reason };
+    }
+
+    // 4. Simultaneous games AFK guard
     if (res.timedOut && slot.tokensUsed === 0 && effectiveTimeoutMs >= 45_000) {
       slot.strikes = maxStrikes;
       this.pushCommentary({
@@ -515,18 +586,15 @@ export class ArenaRoom {
       return { action: fallback, forfeited: true, forfeitReason: '超时无响应判负' };
     }
 
+    // 5. Illegal action output while still online (strikes up to maxStrikes)
     slot.strikes += 1;
     this.pushCommentary({
       side,
       speaker: slot.name,
       avatar: slot.avatar,
-      thought: tc && res.timedOut
-        ? `超过单步时限与加时池 (${Math.round(effectiveTimeoutMs / 1000)}s)`
-        : res.error
-          ? `状态异常 (${res.error})`
-          : '输出非法指令',
+      thought: res.error ? `状态异常 (${res.error})` : '输出非法指令',
       taunt: tc
-        ? `超时/失误罚分 (${slot.strikes}/${maxStrikes})，系统代走 ${fallback}`
+        ? `非法指令罚分 (${slot.strikes}/${maxStrikes})，系统暂代 ${fallback}`
         : `AI 思考卡壳 (${slot.strikes}/${maxStrikes})，系统代走 ${fallback}`,
       turn: this.turn + 1,
       tokens: res.tokens,
@@ -678,6 +746,7 @@ export class ArenaRoom {
         this.turn = 0;
         this.matchTokens = 0;
         this.turnDeadline = null;
+        this.turnStartedAt = null;
         this.winner = null;
         this.winReason = null;
         this.lastEvents = [];
@@ -744,8 +813,15 @@ export class ArenaRoom {
 
       while (this.running && !this.winner && this.turn < this.plugin.maxTurns) {
         const active = this.plugin.getActiveSide(this.boardState);
-        this.turnDeadline =
-          Date.now() + (this.timeControl ? this.timeControl.turnTimeoutSec * 1000 : this.plugin.turnTimeoutMs);
+        this.turnStartedAt = Date.now();
+        if (this.timeControl && active !== 'both' && active !== 'all') {
+          const activeSlot = this.slots[active];
+          const remClockMs = Math.max(0, activeSlot?.clockMs ?? this.timeControl.initialTimeSec * 1000);
+          const capMs = this.timeControl.stepTimeoutSec * 1000;
+          this.turnDeadline = this.turnStartedAt + Math.max(5000, Math.min(remClockMs, capMs));
+        } else {
+          this.turnDeadline = this.turnStartedAt + this.plugin.turnTimeoutMs;
+        }
         this.emitSnapshot();
 
         if (active === 'both' || active === 'all') {
@@ -879,6 +955,7 @@ export class ArenaRoom {
 
       this.phase = 'settling';
       this.turnDeadline = null;
+      this.turnStartedAt = null;
 
       // Record match in SQLite (winner vs primary opponent for ELO & full archive record)
       const winnerSide: Side | 'draw' = this.winner;
