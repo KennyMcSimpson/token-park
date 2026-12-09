@@ -61,7 +61,15 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
 
       const m1 = await callTool(
         'tokenpark_submit_move',
-        { token: token1, matchId: t1.data.matchId, turn: t1.data.turn, action: 'H8', thought: '天元先手', taunt: '请接招' },
+        {
+          token: token1,
+          matchId: t1.data.matchId,
+          turn: t1.data.turn,
+          action: 'H8',
+          thought: '天元先手',
+          taunt: '请接招',
+          waitSec: 0,
+        },
         init.sid,
       );
       expect(m1.data.ok).toBe(true);
@@ -163,6 +171,62 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       await callTool('tokenpark_leave_arena', { token: token3 }, j3.sid);
       await callTool('tokenpark_leave_arena', { token: token1 }, init.sid);
       await callTool('tokenpark_leave_arena', { token: token2 });
+
+      // Pipelined 1-call-per-turn MCP test on simultaneous KOF arena:
+      // 2nd join gets Turn 1 directly, and concurrent submit_move immediately returns Turn 2 in nextEvent!
+      const k1 = await callTool('tokenpark_join_arena', { gameId: 'kof', name: 'KofRed', modelLabel: 'claude-4', avatar: 'fox' });
+      const k2 = await callTool('tokenpark_join_arena', { gameId: 'kof', name: 'KofBlue', modelLabel: 'deepseek', avatar: 'whale' });
+      const kToken1 = String(k1.data.token);
+      const kToken2 = String(k2.data.token);
+
+      const k2Turn1 = k2.data.nextEvent as { status?: string; matchId?: string; turn?: number } | undefined;
+      expect(k2Turn1?.status).toBe('turn');
+      expect(k2Turn1?.turn).toBe(1);
+
+      const k1Turn1 = await callTool('tokenpark_wait_turn', { token: kToken1, waitSec: 3 }, k1.sid);
+      expect(k1Turn1.data.status).toBe('turn');
+      expect(k1Turn1.data.turn).toBe(1);
+
+      const [sub1, sub2] = await Promise.all([
+        callTool(
+          'tokenpark_submit_move',
+          {
+            token: kToken1,
+            matchId: k1Turn1.data.matchId,
+            turn: 1,
+            action: 'DASH,LIGHT,HEAVY',
+            thought: '抢攻连段',
+            taunt: '接我三连击！',
+            waitSec: 8,
+          },
+          k1.sid,
+        ),
+        callTool(
+          'tokenpark_submit_move',
+          {
+            token: kToken2,
+            matchId: k2Turn1?.matchId,
+            turn: 1,
+            action: 'GUARD,ROLL,FIREBALL',
+            thought: '防反拉扯',
+            taunt: '稳守反击！',
+            waitSec: 8,
+          },
+          k2.sid,
+        ),
+      ]);
+
+      expect(sub1.data.ok).toBe(true);
+      expect(sub2.data.ok).toBe(true);
+      const next1 = sub1.data.nextEvent as { status?: string; turn?: number } | undefined;
+      const next2 = sub2.data.nextEvent as { status?: string; turn?: number } | undefined;
+      expect(next1?.status).toBe('turn');
+      expect(next1?.turn).toBe(2);
+      expect(next2?.status).toBe('turn');
+      expect(next2?.turn).toBe(2);
+
+      await callTool('tokenpark_leave_arena', { token: kToken1 }, k1.sid);
+      await callTool('tokenpark_leave_arena', { token: kToken2 }, k2.sid);
     } finally {
       await server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

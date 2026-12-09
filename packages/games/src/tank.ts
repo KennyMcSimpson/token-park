@@ -205,7 +205,7 @@ export const tankPlugin: GamePlugin<TankState, string> = {
   minPlayers: 2,
   maxPlayers: 3,
   maxTurns: 25,
-  turnTimeoutMs: 25000,
+  turnTimeoutMs: 35000,
   demoStepDelayMs: 2200,
 
   initState(activeSides: Side[] = ['red', 'blue']): TankState {

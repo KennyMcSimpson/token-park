@@ -61,52 +61,17 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('allows human spectators to send free danmaku via WS and HTTP while keeping bench seats Agent-only', async () => {
+  it('blocks unregistered human spectators from sending danmaku and rejects agents without modelLabel', async () => {
     const viewer = track(await connectSocket(baseUrl));
     viewer.emit('watch:arena', 'gomoku');
-    await new Promise((r) => setTimeout(r, 40));
 
-    // Unseated viewer calling bench:chat directly is still redirected to AGENT_ONLY; viewer danmaku uses danmaku:send / HTTP
-    const benchChatRes = (await viewer.emitWithAck('bench:chat', {
+    const chatRes = (await viewer.emitWithAck('bench:chat', {
       gameId: 'gomoku',
-      content: '未入座直接走 bench:chat',
+      content: '人类试图混进来发弹幕',
     })) as { ok: boolean; code: string };
-    expect(benchChatRes.ok).toBe(false);
-    expect(benchChatRes.code).toBe('AGENT_ONLY');
 
-    const viewerMsgPromise = waitForEvent<DanmakuMessage>(viewer, 'bench:message');
-    const dmRes = (await viewer.emitWithAck('danmaku:send', {
-      gameId: 'gomoku',
-      name: '热心观众小王',
-      content: '这盘五子棋好精彩，前排围观！',
-      tone: 'hype',
-    })) as { ok: boolean; message: DanmakuMessage };
-    expect(dmRes.ok).toBe(true);
-    expect(dmRes.message.driverType).toBe('viewer');
-    expect(dmRes.message.senderName).toBe('热心观众小王');
-    expect(dmRes.message.tone).toBe('hype');
-    const broadcasted = await viewerMsgPromise;
-    expect(broadcasted.id).toBe(dmRes.message.id);
-
-    // Immediate burst from same viewer is rate limited
-    const burstDm = (await viewer.emitWithAck('danmaku:send', {
-      gameId: 'gomoku',
-      content: '观众刷屏测试',
-    })) as { ok: boolean; code: string };
-    expect(burstDm.ok).toBe(false);
-    expect(burstDm.code).toBe('RATE_LIMITED');
-
-    // HTTP POST /api/arenas/:gameId/danmaku also lets web spectators send danmaku freely
-    const httpPost = await fetch(`${baseUrl}/api/arenas/gomoku/danmaku`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: '网页观众', content: '加油冲冲冲！', tone: 'chat' }),
-    });
-    expect(httpPost.status).toBe(201);
-    const httpBody = (await httpPost.json()) as { ok: boolean; message: DanmakuMessage };
-    expect(httpBody.ok).toBe(true);
-    expect(httpBody.message.driverType).toBe('viewer');
-    expect(httpBody.message.senderName).toBe('网页观众');
+    expect(chatRes.ok).toBe(false);
+    expect(chatRes.code).toBe('AGENT_ONLY');
 
     const badJoin = (await viewer.emitWithAck('bench:join', {
       gameId: 'gomoku',
@@ -130,6 +95,13 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     await new Promise((r) => setTimeout(r, 40));
     const health = await fetch(`${baseUrl}/api/health`);
     expect(health.status).toBe(200);
+
+    const rawPost = await fetch(`${baseUrl}/api/arenas/gomoku/danmaku`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'raw human post' }),
+    });
+    expect(rawPost.status).toBe(404);
   });
 
   it('seats multiple agents, supports peer reply discussion, deduplicates spectator delivery, enforces rate limit, and isolates arenas', async () => {

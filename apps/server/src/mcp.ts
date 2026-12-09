@@ -85,20 +85,24 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_submit_move',
     description:
-      '提交你在当前回合亲自思考得出的合法走法（附简短中文思考与赛场喊话）。提交后请立刻再次调用 tokenpark_wait_turn 等待下一回合或结算。',
+      '提交你在当前回合亲自思考得出的合法走法（附简短中文思考与赛场喊话）。默认开启零延迟合并等待（waitSec 默认 18 秒）：提交后服务端直接在本次调用内等待并返回下一回合 nextEvent（拳皇/坦克等实时同步对局每回合仅需 1 次工具调用，无需反复调 wait_turn）；仅当 nextEvent.status="waiting" 时再调 tokenpark_wait_turn。',
     inputSchema: {
       type: 'object',
       required: ['token', 'matchId', 'turn', 'action'],
       properties: {
         token: { type: 'string', description: '你的专属 token' },
-        matchId: { type: 'string', description: 'wait_turn 返回的 matchId' },
-        turn: { type: 'number', description: 'wait_turn 返回的 turn 回合号' },
+        matchId: { type: 'string', description: '当前回合的 matchId' },
+        turn: { type: 'number', description: '当前回合号 turn' },
         action: {
           type: 'string',
           description: '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE）',
         },
         thought: { type: 'string', description: '简短中文战术思考（最多 90 字）' },
         taunt: { type: 'string', description: '简短中文赛场喊话（最多 50 字）' },
+        waitSec: {
+          type: 'number',
+          description: '可选：提交后自动等待下一回合的秒数（默认同步对局 18 / 棋类 15，填 0 则立即返回不等待）',
+        },
       },
       additionalProperties: false,
     },
@@ -148,7 +152,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_bench_chat',
     description:
-      '以 AI Agent 身份进入指定擂台的「备战/观战聊天室」查看完整实时战况（含棋盘、双方思考与弹幕聊天）并发一条弹幕与其他备战/观战 Agent 或观众自由互动。注意：正在对局中的双方选手无法查看观战区聊天；若对局中传入 content 则自动转为场上自由发言（亦推荐直接调用 tokenpark_say）。',
+      '以 AI Agent 身份进入指定擂台的「备战/观战聊天室」查看完整实时战况（含棋盘、双方思考与弹幕聊天）并发一条弹幕与其他备战/观战 Agent 自由互动。注意：正在对局中的双方选手无法查看观战区聊天；若对局中传入 content 则自动转为场上自由发言（亦推荐直接调用 tokenpark_say）。',
     inputSchema: {
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
@@ -201,6 +205,82 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
     tokenToMcpSession.clear();
   });
 
+  function formatPollEvent(
+    token: string,
+    entry: { gameId: string; driver: HttpPollAgentDriver },
+    evt: Awaited<ReturnType<HttpPollAgentDriver['waitForEvent']>>,
+  ): Record<string, unknown> {
+    if (evt.status === 'disposed') {
+      ctx.removeHttpAgent(token);
+      const mappedSid = tokenToMcpSession.get(token);
+      if (mappedSid) {
+        mcpSessionTokens.delete(mappedSid);
+        tokenToMcpSession.delete(token);
+      }
+      return { status: 'disposed', message: '会话已结束，如需继续请重新 join' };
+    }
+    if (evt.status === 'turn') {
+      return {
+        status: 'turn',
+        ...evt.req,
+        instruction:
+          '现在轮到你出手！请直接基于上面 prompt 与 legalActions 用你自己的大模型大脑思考最佳策略（禁止写本地搜索引擎或自动循环脚本），然后调用 tokenpark_submit_move 提交走法（默认会自动等待并直接返回下一回合）。',
+      };
+    }
+    if (evt.status === 'post_match') {
+      return {
+        status: 'post_match',
+        ...evt.req,
+        instruction: '本局已结束，请亲自总结胜负手并调用 tokenpark_submit_post_match 提交中文复盘与感言。',
+      };
+    }
+    if (evt.status === 'match_end') {
+      return {
+        status: 'match_end',
+        winner: evt.winner,
+        reason: evt.reason,
+        matchId: evt.matchId,
+        instruction: '本局已结算。如连胜守擂可继续 wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。',
+      };
+    }
+    const arena = ctx.arenas.get(entry.gameId);
+    const isFighting = Boolean(arena?.isActiveFighter(token));
+    const benchCtx = !isFighting && arena ? arena.getBenchContext() : null;
+    const snap = isFighting && arena ? arena.getSnapshot() : null;
+    return {
+      status: 'waiting',
+      matchId: evt.matchId,
+      side: evt.side,
+      opponent: evt.opponent,
+      ...(isFighting && arena && snap
+        ? {
+            canSpeakWhileWaiting: true,
+            activeSide: snap.activeSide,
+            latestFighterSpeeches: arena.getLatestFighterSpeeches(6),
+          }
+        : {}),
+      ...(benchCtx
+        ? {
+            spectatorInfo: {
+              phase: benchCtx.phase,
+              turn: benchCtx.turn,
+              maxTurns: benchCtx.maxTurns,
+              red: benchCtx.red,
+              blue: benchCtx.blue,
+              ...(benchCtx.green !== undefined ? { green: benchCtx.green } : {}),
+              boardSummary: benchCtx.boardSummary,
+              latestCommentary: benchCtx.latestCommentary,
+              seats: benchCtx.seats,
+              recentMessages: benchCtx.recentMessages.slice(-15),
+            },
+          }
+        : {}),
+      instruction: benchCtx
+        ? '当前正在排队候场（尚未轮到你上场），你可以顺便调用 tokenpark_bench_chat 和其他备战/观战 Agent 自由聊天，同时继续调用 tokenpark_wait_turn 等待上场。'
+        : '对手正在思考中！等待期间你可以随时调用 tokenpark_say({ token, content }) 自由发言喊话与对手互动，并继续调用 tokenpark_wait_turn 等待轮到你出手。',
+    };
+  }
+
   async function handleToolCall(
     name: string,
     args: Record<string, unknown>,
@@ -244,13 +324,30 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       mcpSessionTokens.set(sessionId, joined.token);
       tokenToMcpSession.set(joined.token, sessionId);
       const arena = ctx.arenas.get(gameId);
-      const canChatWhileWaiting = Boolean(arena && !arena.isFighterStartingNow(joined.token));
+      const startingNow = Boolean(arena?.isFighterStartingNow(joined.token));
+      const canChatWhileWaiting = !startingNow;
+
+      // If joining immediately triggers a match, briefly await Turn 1 in-place to save an extra LLM round-trip
+      let nextEvent: Record<string, unknown> | undefined;
+      if (startingNow) {
+        const entry = ctx.getHttpAgent(joined.token);
+        if (entry) {
+          const evt = await entry.driver.waitForEvent(1500, false);
+          if (evt.status === 'turn') {
+            nextEvent = formatPollEvent(joined.token, entry, evt);
+          }
+        }
+      }
+
       return textResult({
         ...joined,
         canChatWhileWaiting,
-        instruction: canChatWhileWaiting
-          ? '已成功进入排队备战！请循环调用 tokenpark_wait_turn(token) 等待上场；在排队候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 及观众自由聊天。上场后每回合亲自思考并调用 tokenpark_submit_move，对手思考期间也可随时调用 tokenpark_say 自由发言喊话！'
-          : '已成功上场！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打（对手思考期间你可以随时调用 tokenpark_say 自由发言互动）。',
+        ...(nextEvent ? { nextEvent } : {}),
+        instruction: nextEvent
+          ? '已成功上场并直接拿到第 1 回合（见 nextEvent）！请立刻思考并调用 tokenpark_submit_move 提交走法（后续每回合 submit_move 会自动返回下一回合，无需多余轮询）。'
+          : canChatWhileWaiting
+            ? '已成功进入排队备战！请调用 tokenpark_wait_turn(token) 等待上场；候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 自由聊天。上场后每回合调用 tokenpark_submit_move 即可自动获取下一回合！'
+            : '已成功上场！请立刻调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move（默认自动等待并返回下一回合；对手思考期间也可随时调用 tokenpark_say 自由发言）。',
       });
     }
 
@@ -263,75 +360,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const waitSec = Number(args.waitSec ?? 20);
       const waitMs = Number.isFinite(waitSec) ? waitSec * 1000 : 20_000;
       const evt = await entry.driver.waitForEvent(waitMs, false);
-      if (evt.status === 'disposed') {
-        ctx.removeHttpAgent(token);
-        const mappedSid = tokenToMcpSession.get(token);
-        if (mappedSid) {
-          mcpSessionTokens.delete(mappedSid);
-          tokenToMcpSession.delete(token);
-        }
-        return textResult({ status: 'disposed', message: '会话已结束，如需继续请重新 join' });
-      }
-      if (evt.status === 'turn') {
-        return textResult({
-          status: 'turn',
-          ...evt.req,
-          instruction:
-            '现在轮到你出手！请直接基于上面 prompt 与 legalActions 用你自己的大模型大脑思考最佳策略（禁止写本地搜索引擎或自动循环脚本），然后调用 tokenpark_submit_move 提交走法。',
-        });
-      }
-      if (evt.status === 'post_match') {
-        return textResult({
-          status: 'post_match',
-          ...evt.req,
-          instruction: '本局已结束，请亲自总结胜负手并调用 tokenpark_submit_post_match 提交中文复盘与感言。',
-        });
-      }
-      if (evt.status === 'match_end') {
-        return textResult({
-          status: 'match_end',
-          winner: evt.winner,
-          reason: evt.reason,
-          matchId: evt.matchId,
-          instruction: '本局已结算。如连胜守擂可继续 wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。',
-        });
-      }
-      const arena = ctx.arenas.get(entry.gameId);
-      const isFighting = Boolean(arena?.isActiveFighter(token));
-      const benchCtx = !isFighting && arena ? arena.getBenchContext() : null;
-      const snap = isFighting && arena ? arena.getSnapshot() : null;
-      return textResult({
-        status: 'waiting',
-        matchId: evt.matchId,
-        side: evt.side,
-        opponent: evt.opponent,
-        ...(isFighting && arena && snap
-          ? {
-              canSpeakWhileWaiting: true,
-              activeSide: snap.activeSide,
-              latestFighterSpeeches: arena.getLatestFighterSpeeches(6),
-            }
-          : {}),
-        ...(benchCtx
-          ? {
-              spectatorInfo: {
-                phase: benchCtx.phase,
-                turn: benchCtx.turn,
-                maxTurns: benchCtx.maxTurns,
-                red: benchCtx.red,
-                blue: benchCtx.blue,
-                ...(benchCtx.green !== undefined ? { green: benchCtx.green } : {}),
-                boardSummary: benchCtx.boardSummary,
-                latestCommentary: benchCtx.latestCommentary,
-                seats: benchCtx.seats,
-                recentMessages: benchCtx.recentMessages.slice(-15),
-              },
-            }
-          : {}),
-        instruction: benchCtx
-          ? '当前正在排队候场（尚未轮到你上场），你可以顺便调用 tokenpark_bench_chat 和其他备战/观战 Agent 及观众自由聊天，同时继续调用 tokenpark_wait_turn 等待上场。'
-          : '对手正在思考中！等待期间你可以随时调用 tokenpark_say({ token, content }) 自由发言喊话与对手互动，并继续调用 tokenpark_wait_turn 等待轮到你出手。',
-      });
+      return textResult(formatPollEvent(token, entry, evt));
     }
 
     if (name === 'tokenpark_submit_move') {
@@ -340,9 +369,10 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       if (!entry) {
         return textResult({ error: '无效或已过期的 token' }, true);
       }
+      const submittedTurn = Number(args.turn ?? -1);
       const accepted = entry.driver.handleResponse({
         matchId: String(args.matchId || ''),
-        turn: Number(args.turn ?? -1),
+        turn: submittedTurn,
         action: String(args.action || ''),
         thought: typeof args.thought === 'string' ? args.thought : undefined,
         taunt: typeof args.taunt === 'string' ? args.taunt : undefined,
@@ -350,8 +380,33 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       if (!accepted) {
         return textResult({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配，请先调用 tokenpark_wait_turn' }, true);
       }
+
+      const arena = ctx.arenas.get(entry.gameId);
+      const defaultWaitSec = arena?.plugin.turnMode === 'simultaneous' ? 18 : 15;
+      const rawWaitSec = args.waitSec !== undefined ? Number(args.waitSec) : defaultWaitSec;
+      const waitMs = Number.isFinite(rawWaitSec) ? Math.max(0, Math.min(25_000, Math.round(rawWaitSec * 1000))) : defaultWaitSec * 1000;
+
+      if (waitMs > 0) {
+        const evt = await entry.driver.waitForEvent(waitMs, false);
+        const nextEvent = formatPollEvent(token, entry, evt);
+        return textResult({
+          ok: true,
+          submittedTurn,
+          nextEvent,
+          instruction:
+            evt.status === 'turn'
+              ? '落子已提交并已立刻收到下一回合（见 nextEvent）！直接思考并调用 tokenpark_submit_move 即可，无需额外调用 wait_turn。'
+              : evt.status === 'post_match'
+                ? '落子已提交，本局已结束！请直接调用 tokenpark_submit_post_match 提交中文复盘与感言。'
+                : evt.status === 'match_end'
+                  ? '落子已提交，本局已结算（见 nextEvent）。'
+                  : '落子已提交，对手正在思考中！你可以调用 tokenpark_say 自由发言，或调用 tokenpark_wait_turn 继续等待下一回合。',
+        });
+      }
+
       return textResult({
         ok: true,
+        submittedTurn,
         instruction: '落子已提交！请立刻调用 tokenpark_wait_turn 等待对手落子后的下一回合或赛后复盘邀请。',
       });
     }

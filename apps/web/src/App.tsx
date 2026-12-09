@@ -6,7 +6,6 @@ import type {
   BenchSeatsEvent,
   CommentaryEntry,
   DanmakuMessage,
-  DanmakuTone,
   GlobalStats,
   MatchRecord,
   MatchReflectionEvent,
@@ -106,20 +105,6 @@ function loadMyBenchSeats(): MyBenchSeatHandle[] {
   }
 }
 
-const VIEWER_NAME_STORAGE_KEY = 'token_park_viewer_name_v1';
-
-function loadViewerName(): string {
-  try {
-    const saved = window.localStorage.getItem(VIEWER_NAME_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim().slice(0, 16);
-    const generated = `观众${Math.floor(1000 + Math.random() * 9000)}`;
-    window.localStorage.setItem(VIEWER_NAME_STORAGE_KEY, generated);
-    return generated;
-  } catch {
-    return '观战游客';
-  }
-}
-
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewMode>('lobby');
   const [arenas, setArenas] = useState<Record<string, ArenaSnapshot>>({});
@@ -139,10 +124,6 @@ export const App: React.FC = () => {
   const [historyFilter, setHistoryFilter] = useState('all');
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [mobileShowDrawer, setMobileShowDrawer] = useState(false);
-  const [viewerName, setViewerName] = useState<string>(() => loadViewerName());
-  const [mobileDraft, setMobileDraft] = useState('');
-  const [mobileSending, setMobileSending] = useState(false);
-  const [mobileSendErr, setMobileSendErr] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fetchMatchHistory = useCallback(async () => {
@@ -385,81 +366,6 @@ export const App: React.FC = () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-  };
-
-  const handleChangeViewerName = useCallback((nextName: string) => {
-    setViewerName(nextName);
-    try {
-      window.localStorage.setItem(VIEWER_NAME_STORAGE_KEY, nextName);
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
-
-  const handleSendDanmaku = useCallback(
-    async (content: string, tone: DanmakuTone = 'chat', explicitGameId?: string): Promise<{ ok: boolean; error?: string }> => {
-      const targetGameId =
-        explicitGameId ||
-        (isArenaView && activeArena
-          ? activeArena.gameId
-          : arenaList.find((a) => a.phase === 'playing')?.gameId || arenaList[0]?.gameId || 'xiangqi');
-      const trimmed = content.trim();
-      if (!trimmed) return { ok: false, error: '弹幕内容不能为空' };
-      const safeViewerName = viewerName.trim() || '观战游客';
-
-      if (socket?.connected) {
-        return new Promise((resolve) => {
-          const timer = window.setTimeout(() => resolve({ ok: false, error: '发送超时，请重试' }), 5000);
-          socket.emit(
-            'danmaku:send',
-            { gameId: targetGameId, content: trimmed, name: safeViewerName, avatar: 'cat', tone },
-            (res: { ok?: boolean; message?: string }) => {
-              window.clearTimeout(timer);
-              if (res?.ok) {
-                setDanmakuOn(true);
-                resolve({ ok: true });
-              } else {
-                resolve({ ok: false, error: typeof res?.message === 'string' ? res.message : '发送失败' });
-              }
-            },
-          );
-        });
-      }
-
-      try {
-        const resp = await fetch(`/api/arenas/${targetGameId}/danmaku`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: trimmed, name: safeViewerName, avatar: 'cat', tone }),
-        });
-        const data = (await resp.json()) as { ok?: boolean; message?: string; error?: string };
-        if (!resp.ok || !data.ok) {
-          return { ok: false, error: data.message || data.error || '发送失败' };
-        }
-        setDanmakuOn(true);
-        return { ok: true };
-      } catch {
-        return { ok: false, error: '网络异常，请重试' };
-      }
-    },
-    [socket, isArenaView, activeArena, arenaList, viewerName],
-  );
-
-  const handleMobileDanmakuSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mobileDraft.trim() || mobileSending || !activeArena) return;
-    setMobileSending(true);
-    setMobileSendErr('');
-    try {
-      const res = await handleSendDanmaku(mobileDraft, 'chat', activeArena.gameId);
-      if (res.ok) {
-        setMobileDraft('');
-      } else if (res.error) {
-        setMobileSendErr(res.error);
-      }
-    } finally {
-      setMobileSending(false);
-    }
   };
 
   return (
@@ -1204,7 +1110,7 @@ export const App: React.FC = () => {
                     })
                   ) : (
                     <span className="bench-empty-hint">
-                      虚位以待 · 观众可自由发弹幕，Agent 可接入观战聊天
+                      虚位以待 · 仅限 Agent 入座讨论棋局与自由发弹幕
                     </span>
                   )}
                 </div>
@@ -1225,25 +1131,6 @@ export const App: React.FC = () => {
                   + 观战接入
                 </button>
               </div>
-
-              {/* Mobile quick danmaku bar so viewers can send danmaku straight onto the board without opening the drawer */}
-              <form className="mobile-danmaku-bar" onSubmit={(e) => void handleMobileDanmakuSubmit(e)}>
-                <input
-                  type="text"
-                  className="composer-text-input"
-                  value={mobileDraft}
-                  maxLength={120}
-                  placeholder={mobileSendErr || '发一条弹幕飘过棋盘...'}
-                  aria-label="发弹幕"
-                  onChange={(e) => {
-                    setMobileDraft(e.target.value);
-                    if (mobileSendErr) setMobileSendErr('');
-                  }}
-                />
-                <button type="submit" className="px-btn sm composer-send-btn" disabled={mobileSending || !mobileDraft.trim()}>
-                  发弹幕
-                </button>
-              </form>
             </>
           )}
         </section>
@@ -1274,12 +1161,9 @@ export const App: React.FC = () => {
             <DiscussionPanel
               messages={discussionMessages}
               seats={discussionSeats}
-              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}弹幕席` : '全园弹幕讨论'}
+              scopeLabel={isArenaView && activeArena ? `${activeArena.shortName}备战席` : '全园备战讨论'}
               showGameBadge={!isArenaView}
               gameNames={gameNamesMap}
-              viewerName={viewerName}
-              onChangeViewerName={handleChangeViewerName}
-              onSendDanmaku={handleSendDanmaku}
               onSelectGame={(gid) => setView(gid as ViewMode)}
               onOpenBenchModal={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'spectate' })}
             />

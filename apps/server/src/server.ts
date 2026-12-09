@@ -28,7 +28,6 @@ import {
   type MatchReflectionEvent,
   type PostMatchResponsePayload,
   type TurnResponsePayload,
-  type ViewerDanmakuPayload,
   type WsAgentJoinPayload,
   type WsBenchJoinPayload,
 } from '@token-park/shared';
@@ -324,71 +323,6 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       cb?.(okPayload);
     });
 
-    socket.on('danmaku:send', (rawPayload: unknown, ack?: unknown) => {
-      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
-      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as ViewerDanmakuPayload) : undefined;
-
-      // If an active fighter invokes danmaku:send, route safely as fighter stage speech without leaking spectator chat
-      const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
-      if (fightingArena) {
-        const res = fightingArena.postFighterSpeech(socket.id, {
-          content: typeof payload?.content === 'string' ? payload.content : '',
-        });
-        if (!res.ok) {
-          socket.emit('bench:error', res);
-          cb?.(res);
-          return;
-        }
-        const okPayload = {
-          ok: true,
-          mode: 'fighter_speech',
-          id: res.danmaku.id,
-          timestamp: res.danmaku.timestamp,
-          message: res.danmaku,
-          speech: res.speech,
-        };
-        socket.emit('bench:ack', okPayload);
-        cb?.(okPayload);
-        return;
-      }
-
-      let targetGameId = typeof payload?.gameId === 'string' ? payload.gameId.trim() : '';
-      if (!targetGameId) {
-        for (const r of socket.rooms) {
-          if (r.startsWith('arena:')) {
-            targetGameId = r.slice('arena:'.length);
-            break;
-          }
-        }
-      }
-      const arena = arenas.get(targetGameId);
-      if (!arena) {
-        const err = { ok: false, code: 'UNKNOWN_ARENA', message: '请指定有效的擂台 gameId' };
-        socket.emit('bench:error', err);
-        cb?.(err);
-        return;
-      }
-
-      const result = arena.bench.postFromViewer(
-        socket.id,
-        payload ?? { content: '' },
-        arena.getMatchMeta(),
-      );
-      if (!result.ok) {
-        socket.emit('bench:error', result);
-        cb?.(result);
-        return;
-      }
-      const okPayload = {
-        ok: true,
-        id: result.message.id,
-        timestamp: result.message.timestamp,
-        message: result.message,
-      };
-      socket.emit('bench:ack', okPayload);
-      cb?.(okPayload);
-    });
-
     socket.on('agent:post_match_response', (rawPayload: unknown, ack?: unknown) => {
       const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
       const payload =
@@ -650,25 +584,6 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     };
   });
 
-  app.post<{ Params: { gameId: string }; Body: ViewerDanmakuPayload }>(
-    '/api/arenas/:gameId/danmaku',
-    async (req, reply) => {
-      const arena = arenas.get(req.params.gameId);
-      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
-      const clientKey = `ip_${req.ip || 'anon'}`;
-      const result = arena.bench.postFromViewer(
-        clientKey,
-        { ...(req.body ?? { content: '' }), gameId: req.params.gameId },
-        arena.getMatchMeta(),
-      );
-      if (!result.ok) {
-        const status = result.code === 'RATE_LIMITED' ? 429 : 400;
-        return reply.code(status).send(result);
-      }
-      return reply.code(201).send({ ok: true, message: result.message });
-    },
-  );
-
   app.post<{ Params: { gameId: string }; Body: ByokBenchJoinPayload }>(
     '/api/arenas/:gameId/bench/byok',
     async (req, reply) => {
@@ -902,23 +817,32 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     },
   );
 
-  app.post<{ Body: TurnResponsePayload & { token?: string } }>('/api/agent/move', async (req, reply) => {
-    const token = (req.body?.token || '').trim();
-    const entry = httpAgents.get(token);
-    if (!entry) return reply.code(404).send({ error: '无效或已过期的 Agent token' });
-    const accepted = entry.driver.handleResponse({
-      matchId: req.body?.matchId ?? '',
-      turn: Number(req.body?.turn ?? -1),
-      action: String(req.body?.action ?? ''),
-      thought: req.body?.thought,
-      taunt: req.body?.taunt,
-      usage: req.body?.usage,
-    });
-    if (!accepted) {
-      return reply.code(409).send({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配' });
-    }
-    return { ok: true };
-  });
+  app.post<{ Body: TurnResponsePayload & { token?: string; waitSec?: number; includeState?: boolean } }>(
+    '/api/agent/move',
+    async (req, reply) => {
+      const token = (req.body?.token || '').trim();
+      const entry = httpAgents.get(token);
+      if (!entry) return reply.code(404).send({ error: '无效或已过期的 Agent token' });
+      const accepted = entry.driver.handleResponse({
+        matchId: req.body?.matchId ?? '',
+        turn: Number(req.body?.turn ?? -1),
+        action: String(req.body?.action ?? ''),
+        thought: req.body?.thought,
+        taunt: req.body?.taunt,
+        usage: req.body?.usage,
+      });
+      if (!accepted) {
+        return reply.code(409).send({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配' });
+      }
+      const rawWaitSec = Number(req.body?.waitSec ?? 0);
+      if (Number.isFinite(rawWaitSec) && rawWaitSec > 0) {
+        const waitMs = Math.min(25_000, Math.round(rawWaitSec * 1000));
+        const evt = await entry.driver.waitForEvent(waitMs, Boolean(req.body?.includeState));
+        return { ok: true, nextEvent: evt };
+      }
+      return { ok: true };
+    },
+  );
 
   app.post<{ Body: FighterSayPayload & { token?: string } }>('/api/agent/say', async (req, reply) => {
     const token = (req.body?.token || '').trim();

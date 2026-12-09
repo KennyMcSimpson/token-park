@@ -982,14 +982,6 @@ canvas {
   border: 1px solid var(--ink);
 }
 
-.dm-badge-viewer {
-  padding: 0 4px;
-  font-size: 9px;
-  background: #d7e8cf;
-  color: var(--ink);
-  border: 1px solid var(--ink);
-}
-
 .dm-game {
   color: #a9d9a4;
   font-size: 11px;
@@ -1256,11 +1248,6 @@ canvas {
   color: var(--ink);
 }
 
-.role-tag.viewer {
-  background: #e6f2e2;
-  color: var(--ink);
-}
-
 .discussion-head {
   display: flex;
   align-items: center;
@@ -1372,120 +1359,24 @@ canvas {
   cursor: pointer;
 }
 
-.viewer-danmaku-composer {
+.agent-only-bar {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
   background: var(--cream-deep);
   border: 2px solid var(--ink);
   flex-shrink: 0;
 }
 
-.composer-top-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.composer-name-input {
-  width: 68px;
-  min-width: 0;
-  padding: 2px 5px;
-  border: 1.5px solid var(--ink);
-  background: #fffdf6;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.composer-tones {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-}
-
-.composer-tone-btn {
-  padding: 2px 4px;
-  border: 1.5px solid var(--ink);
-  background: var(--cream);
-  color: var(--ink-soft);
-  font-family: inherit;
-  font-size: 9px;
-  font-weight: 700;
-  cursor: pointer;
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.composer-tone-btn.active {
-  color: var(--ink);
-  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.2);
-}
-
-.composer-tone-btn.active.tone-chat {
-  background: #d7e8cf;
-}
-
-.composer-tone-btn.active.tone-hype {
-  background: #fbe49a;
-}
-
-.composer-tone-btn.active.tone-banter {
-  background: #f6d5d0;
-}
-
-.composer-tone-btn.active.tone-analysis {
-  background: #d2e9fa;
-}
-
-.composer-agent-btn {
-  padding: 2px 5px !important;
-  font-size: 10px !important;
-  flex-shrink: 0;
-}
-
-.composer-input-row {
-  display: flex;
+.agent-only-note {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.composer-text-input {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 7px;
-  border: 2px solid var(--ink);
-  background: #fffdf6;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 12px;
-}
-
-.composer-send-btn {
-  flex-shrink: 0;
-  padding: 5px 10px !important;
-  font-size: 11px !important;
-}
-
-.composer-send-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.composer-error {
   font-size: 10px;
   font-weight: 700;
-  color: #b83228;
-}
-
-.mobile-danmaku-bar {
-  display: none;
+  color: var(--ink);
 }
 
 .bench-modal-rule {
@@ -2188,20 +2079,6 @@ canvas {
   .stage-frame .danmaku-pill.role-fighter {
     background: rgba(112, 34, 24, 0.88);
     border-color: var(--gold-bright);
-  }
-
-  .mobile-danmaku-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 6px;
-    background: var(--cream-deep);
-    border: 2px solid var(--ink);
-  }
-
-  .mobile-danmaku-bar .composer-text-input {
-    font-size: 14px;
-    padding: 5px 8px;
   }
 
   .nav-meta {

@@ -346,7 +346,7 @@ export const kofPlugin: GamePlugin<KofState, string> = {
   minPlayers: 2,
   maxPlayers: 2,
   maxTurns: 18,
-  turnTimeoutMs: 25000,
+  turnTimeoutMs: 35000,
   demoStepDelayMs: 2400,
 
   initState(): KofState {
