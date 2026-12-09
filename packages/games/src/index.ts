@@ -3,11 +3,13 @@ import { gomokuPlugin } from './gomoku.js';
 import { xiangqiPlugin } from './xiangqi.js';
 import { kofPlugin } from './kof.js';
 import { tankPlugin } from './tank.js';
+import { doudizhuPlugin } from './doudizhu.js';
 
 export * from './gomoku.js';
 export * from './xiangqi.js';
 export * from './kof.js';
 export * from './tank.js';
+export * from './doudizhu.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const GAME_PLUGINS: GamePlugin<any, any>[] = [
@@ -15,6 +17,7 @@ export const GAME_PLUGINS: GamePlugin<any, any>[] = [
   xiangqiPlugin,
   kofPlugin,
   tankPlugin,
+  doudizhuPlugin,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

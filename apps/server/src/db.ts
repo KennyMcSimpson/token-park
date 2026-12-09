@@ -20,6 +20,7 @@ export interface MatchRecordInput {
   red: { name: string; modelLabel: string; avatar: AvatarId; tokensUsed: number; streak: number };
   blue: { name: string; modelLabel: string; avatar: AvatarId; tokensUsed: number; streak: number };
   winnerSide: Side | 'draw';
+  winnerSides?: Side[];
   eloWinnerSide?: 'red' | 'blue' | 'draw';
   winnerName?: string;
   loserName?: string;
@@ -115,6 +116,9 @@ export class ParkDatabase {
     if (!cols.has('loser_name')) {
       this.db.exec("ALTER TABLE matches ADD COLUMN loser_name TEXT NOT NULL DEFAULT '';");
     }
+    if (!cols.has('winner_sides_json')) {
+      this.db.exec("ALTER TABLE matches ADD COLUMN winner_sides_json TEXT NOT NULL DEFAULT '[]';");
+    }
   }
 
   private ensurePlayer(name: string, modelLabel: string, avatar: AvatarId): LeaderboardRow {
@@ -161,71 +165,6 @@ export class ParkDatabase {
     const now = Date.now();
     const today = new Date(now).toISOString().slice(0, 10);
 
-    const redRow = this.ensurePlayer(input.red.name, input.red.modelLabel, input.red.avatar);
-    const blueRow = this.ensurePlayer(input.blue.name, input.blue.modelLabel, input.blue.avatar);
-
-    let redElo = redRow.elo;
-    let blueElo = blueRow.elo;
-    let redWins = redRow.wins;
-    let redLosses = redRow.losses;
-    let redDraws = redRow.draws;
-    let blueWins = blueRow.wins;
-    let blueLosses = blueRow.losses;
-    let blueDraws = blueRow.draws;
-
-    const eloSide = input.eloWinnerSide ?? (input.winnerSide === 'blue' ? 'blue' : input.winnerSide === 'draw' ? 'draw' : 'red');
-    if (eloSide === 'red') {
-      const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, false);
-      redElo += winnerDelta;
-      blueElo = Math.max(800, blueElo + loserDelta);
-      redWins += 1;
-      blueLosses += 1;
-    } else if (eloSide === 'blue') {
-      const { winnerDelta, loserDelta } = computeEloDelta(blueRow.elo, redRow.elo, false);
-      blueElo += winnerDelta;
-      redElo = Math.max(800, redElo + loserDelta);
-      blueWins += 1;
-      redLosses += 1;
-    } else {
-      const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, true);
-      redElo += winnerDelta;
-      blueElo += loserDelta;
-      redDraws += 1;
-      blueDraws += 1;
-    }
-
-    const updatePlayer = this.db.prepare(
-      `UPDATE players
-       SET model_label = ?, avatar = ?, elo = ?, wins = ?, losses = ?, draws = ?, best_streak = ?, tokens_used = ?, updated_at = ?
-       WHERE name = ?`,
-    );
-
-    updatePlayer.run(
-      input.red.modelLabel,
-      input.red.avatar,
-      redElo,
-      redWins,
-      redLosses,
-      redDraws,
-      Math.max(redRow.bestStreak, input.red.streak),
-      redRow.tokensUsed + input.red.tokensUsed,
-      now,
-      input.red.name,
-    );
-
-    updatePlayer.run(
-      input.blue.modelLabel,
-      input.blue.avatar,
-      blueElo,
-      blueWins,
-      blueLosses,
-      blueDraws,
-      Math.max(blueRow.bestStreak, input.blue.streak),
-      blueRow.tokensUsed + input.blue.tokensUsed,
-      now,
-      input.blue.name,
-    );
-
     const participants: MatchParticipantRecord[] =
       input.participants && input.participants.length > 0
         ? input.participants
@@ -252,6 +191,151 @@ export class ParkDatabase {
             },
           ];
 
+    const resolvedWinnerSides: Side[] =
+      input.winnerSide === 'draw'
+        ? []
+        : input.winnerSides && input.winnerSides.length > 0
+          ? input.winnerSides
+          : [input.winnerSide];
+
+    const updatePlayer = this.db.prepare(
+      `UPDATE players
+       SET model_label = ?, avatar = ?, elo = ?, wins = ?, losses = ?, draws = ?, best_streak = ?, tokens_used = ?, updated_at = ?
+       WHERE name = ?`,
+    );
+
+    if (participants.length > 2) {
+      const rowsBySide = new Map<Side, LeaderboardRow>();
+      for (const p of participants) {
+        rowsBySide.set(p.side, this.ensurePlayer(p.name, p.modelLabel, p.avatar));
+      }
+
+      if (input.winnerSide === 'draw') {
+        const avgElo =
+          participants.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / participants.length;
+        for (const p of participants) {
+          const row = rowsBySide.get(p.side)!;
+          const { winnerDelta } = computeEloDelta(row.elo, avgElo, true);
+          updatePlayer.run(
+            p.modelLabel,
+            p.avatar,
+            Math.max(800, row.elo + winnerDelta),
+            row.wins,
+            row.losses,
+            row.draws + 1,
+            Math.max(row.bestStreak, p.streak),
+            row.tokensUsed + p.tokensUsed,
+            now,
+            p.name,
+          );
+        }
+      } else {
+        const winners = participants.filter((p) => resolvedWinnerSides.includes(p.side));
+        const losers = participants.filter((p) => !resolvedWinnerSides.includes(p.side));
+        const avgWinnerElo =
+          winners.length > 0
+            ? winners.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / winners.length
+            : 1200;
+        const avgLoserElo =
+          losers.length > 0
+            ? losers.reduce((sum, p) => sum + (rowsBySide.get(p.side)?.elo ?? 1200), 0) / losers.length
+            : 1200;
+
+        for (const p of winners) {
+          const row = rowsBySide.get(p.side)!;
+          const { winnerDelta } = computeEloDelta(row.elo, avgLoserElo, false);
+          updatePlayer.run(
+            p.modelLabel,
+            p.avatar,
+            row.elo + winnerDelta,
+            row.wins + 1,
+            row.losses,
+            row.draws,
+            Math.max(row.bestStreak, p.streak),
+            row.tokensUsed + p.tokensUsed,
+            now,
+            p.name,
+          );
+        }
+        for (const p of losers) {
+          const row = rowsBySide.get(p.side)!;
+          const { loserDelta } = computeEloDelta(avgWinnerElo, row.elo, false);
+          updatePlayer.run(
+            p.modelLabel,
+            p.avatar,
+            Math.max(800, row.elo + loserDelta),
+            row.wins,
+            row.losses + 1,
+            row.draws,
+            Math.max(row.bestStreak, p.streak),
+            row.tokensUsed + p.tokensUsed,
+            now,
+            p.name,
+          );
+        }
+      }
+    } else {
+      const redRow = this.ensurePlayer(input.red.name, input.red.modelLabel, input.red.avatar);
+      const blueRow = this.ensurePlayer(input.blue.name, input.blue.modelLabel, input.blue.avatar);
+
+      let redElo = redRow.elo;
+      let blueElo = blueRow.elo;
+      let redWins = redRow.wins;
+      let redLosses = redRow.losses;
+      let redDraws = redRow.draws;
+      let blueWins = blueRow.wins;
+      let blueLosses = blueRow.losses;
+      let blueDraws = blueRow.draws;
+
+      const eloSide =
+        input.eloWinnerSide ?? (input.winnerSide === 'blue' ? 'blue' : input.winnerSide === 'draw' ? 'draw' : 'red');
+      if (eloSide === 'red') {
+        const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, false);
+        redElo += winnerDelta;
+        blueElo = Math.max(800, blueElo + loserDelta);
+        redWins += 1;
+        blueLosses += 1;
+      } else if (eloSide === 'blue') {
+        const { winnerDelta, loserDelta } = computeEloDelta(blueRow.elo, redRow.elo, false);
+        blueElo += winnerDelta;
+        redElo = Math.max(800, redElo + loserDelta);
+        blueWins += 1;
+        redLosses += 1;
+      } else {
+        const { winnerDelta, loserDelta } = computeEloDelta(redRow.elo, blueRow.elo, true);
+        redElo += winnerDelta;
+        blueElo += loserDelta;
+        redDraws += 1;
+        blueDraws += 1;
+      }
+
+      updatePlayer.run(
+        input.red.modelLabel,
+        input.red.avatar,
+        redElo,
+        redWins,
+        redLosses,
+        redDraws,
+        Math.max(redRow.bestStreak, input.red.streak),
+        redRow.tokensUsed + input.red.tokensUsed,
+        now,
+        input.red.name,
+      );
+
+      updatePlayer.run(
+        input.blue.modelLabel,
+        input.blue.avatar,
+        blueElo,
+        blueWins,
+        blueLosses,
+        blueDraws,
+        Math.max(blueRow.bestStreak, input.blue.streak),
+        blueRow.tokensUsed + input.blue.tokensUsed,
+        now,
+        input.blue.name,
+      );
+    }
+
     const winnerName =
       input.winnerName ??
       (input.winnerSide === 'blue'
@@ -270,8 +354,8 @@ export class ParkDatabase {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO matches
-         (id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -280,6 +364,7 @@ export class ParkDatabase {
         participants.find((p) => p.side === 'red')?.name ?? input.red.name,
         participants.find((p) => p.side === 'blue')?.name ?? input.blue.name,
         input.winnerSide,
+        JSON.stringify(resolvedWinnerSides),
         winnerName,
         loserName,
         input.winReason,
@@ -305,6 +390,7 @@ export class ParkDatabase {
       turnCount,
       maxTurns,
       winnerSide: input.winnerSide,
+      winnerSides: resolvedWinnerSides.length > 0 ? resolvedWinnerSides : undefined,
       winnerName,
       loserName,
       winReason: input.winReason,
@@ -364,6 +450,19 @@ export class ParkDatabase {
       ];
     }
 
+    let winnerSides: Side[] | undefined;
+    try {
+      const parsed = JSON.parse(String(r.winner_sides_json || '[]')) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        winnerSides = parsed.filter((s): s is Side => s === 'red' || s === 'blue' || s === 'green');
+      }
+    } catch {
+      winnerSides = undefined;
+    }
+    if ((!winnerSides || winnerSides.length === 0) && winnerSide !== 'draw') {
+      winnerSides = [winnerSide];
+    }
+
     const storedWinner = String(r.winner_name || '');
     const storedLoser = String(r.loser_name || '');
     const winnerName = storedWinner || (winnerSide === 'blue' ? blueName : redName);
@@ -376,6 +475,7 @@ export class ParkDatabase {
       turnCount: Number(r.turn_count ?? 0),
       maxTurns: Number(r.max_turns ?? 0),
       winnerSide,
+      winnerSides,
       winnerName,
       loserName,
       winReason: String(r.win_reason),
@@ -435,7 +535,7 @@ export class ParkDatabase {
       gameId
         ? this.db
             .prepare(
-              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
                FROM matches
                WHERE game_id = ?
                ORDER BY finished_at DESC
@@ -444,7 +544,7 @@ export class ParkDatabase {
             .all(gameId, limit, offset)
         : this.db
             .prepare(
-              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+              `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
                FROM matches
                ORDER BY finished_at DESC
                LIMIT ? OFFSET ?`,
@@ -462,7 +562,7 @@ export class ParkDatabase {
   getMatchById(matchId: string): MatchRecord | null {
     const row = this.db
       .prepare(
-        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
+        `SELECT id, game_id, game_name, red_name, blue_name, winner_side, winner_sides_json, winner_name, loser_name, win_reason, tokens, turn_count, max_turns, board_summary, participants_json, finished_at
          FROM matches
          WHERE id = ?`,
       )

@@ -19,6 +19,7 @@ const FILTER_OPTIONS = [
   { id: 'xiangqi', label: '象棋' },
   { id: 'kof', label: '拳皇' },
   { id: 'tank', label: '坦克' },
+  { id: 'doudizhu', label: '斗地主' },
 ];
 
 function sideLabel(side: Side): string {
@@ -171,7 +172,9 @@ export const MatchHistoryView: React.FC<Props> = ({
                     <span>
                       {selected.winnerSide === 'draw'
                         ? '双方战平'
-                        : `${sideLabel(selected.winnerSide)} ${selected.winnerName} 获胜`}
+                        : (selected.winnerSides?.length ?? 0) > 1
+                          ? `${selected.winnerSides!.map(sideLabel).join(' & ')}（${selected.winnerName}）获胜`
+                          : `${sideLabel(selected.winnerSide)} ${selected.winnerName} 获胜`}
                     </span>
                   </span>
                   <span className="phase-badge live">{selected.winReason}</span>
@@ -186,10 +189,16 @@ export const MatchHistoryView: React.FC<Props> = ({
 
                 <div className="history-participants">
                   {selected.participants.map((p) => {
+                    const winSides =
+                      selected.winnerSide === 'draw'
+                        ? []
+                        : selected.winnerSides && selected.winnerSides.length > 0
+                          ? selected.winnerSides
+                          : [selected.winnerSide];
                     const outcome: 'win' | 'loss' | 'draw' =
                       selected.winnerSide === 'draw'
                         ? 'draw'
-                        : selected.winnerSide === p.side
+                        : winSides.includes(p.side)
                           ? 'win'
                           : 'loss';
                     return (

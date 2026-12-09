@@ -197,6 +197,40 @@ class RetroSfxEngine {
     this.playTone(140, 32, 0.34, 'sawtooth', 0.25);
     this.playNoise(0.2, 1100, 0.16, 0.08);
   }
+
+  // === Pixel Dou Dizhu SFX ===
+  cardPlay(): void {
+    this.playNoise(0.04, 2800, 0.14);
+    this.playTone(540, 340, 0.055, 'triangle', 0.13);
+  }
+
+  cardPass(): void {
+    this.playTone(260, 190, 0.06, 'triangle', 0.09);
+  }
+
+  cardBid(): void {
+    this.playTone(523, 659, 0.07, 'square', 0.11, 0);
+    this.playTone(659, 880, 0.09, 'square', 0.12, 0.06);
+  }
+
+  cardCombo(): void {
+    this.playTone(440, 523, 0.06, 'square', 0.11, 0);
+    this.playTone(587, 698, 0.07, 'square', 0.12, 0.055);
+    this.playTone(784, 1046, 0.11, 'square', 0.13, 0.11);
+  }
+
+  cardBomb(): void {
+    this.playNoise(0.28, 650, 0.28, 0);
+    this.playTone(190, 38, 0.3, 'sawtooth', 0.24, 0);
+    this.playTone(320, 75, 0.18, 'square', 0.16, 0.04);
+  }
+
+  cardRocket(): void {
+    this.playTone(300, 1480, 0.18, 'sawtooth', 0.16, 0);
+    this.playNoise(0.36, 900, 0.3, 0.14);
+    this.playTone(220, 34, 0.36, 'sawtooth', 0.26, 0.14);
+    this.playTone(880, 1320, 0.14, 'square', 0.13, 0.2);
+  }
 }
 
 export const sfx = new RetroSfxEngine();

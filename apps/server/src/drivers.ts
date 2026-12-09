@@ -526,6 +526,9 @@ export class WsAgentDriver implements AgentDriver {
     }
 
     const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
+    const playerState = plugin.sanitizeStateForPlayer
+      ? plugin.sanitizeStateForPlayer(state, side)
+      : state;
     const req: TurnRequestPayload = {
       matchId,
       gameId: plugin.id,
@@ -535,7 +538,7 @@ export class WsAgentDriver implements AgentDriver {
       ...(typeof clockMeta?.remainingClockMs === 'number'
         ? { remainingClockMs: clockMeta.remainingClockMs, incrementSec: clockMeta.incrementSec }
         : {}),
-      state,
+      state: playerState,
       legalActions,
       prompt: appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta),
     };
@@ -829,6 +832,9 @@ export class HttpPollAgentDriver implements AgentDriver {
     }
 
     const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
+    const playerState = plugin.sanitizeStateForPlayer
+      ? plugin.sanitizeStateForPlayer(state, side)
+      : state;
     const req: TurnRequestPayload = {
       matchId,
       gameId: plugin.id,
@@ -838,7 +844,7 @@ export class HttpPollAgentDriver implements AgentDriver {
       ...(typeof clockMeta?.remainingClockMs === 'number'
         ? { remainingClockMs: clockMeta.remainingClockMs, incrementSec: clockMeta.incrementSec }
         : {}),
-      state,
+      state: playerState,
       legalActions,
       prompt: appendClockPrompt(plugin.serializeForLLM(state, side, legalActions), clockMeta),
     };

@@ -94,6 +94,7 @@ const GAME_ACTION_HINT: Record<string, string> = {
     '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）。',
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
+  doudizhu: '三人斗地主（1地主 vs 2农民）：叫分阶段从 legalActions 选 "BID 0"/"BID 1"/"BID 2"/"BID 3"；出牌阶段选合法牌型（空格分隔点数，如 "8 8 8 4"、"3 4 5 6 7"、"SJ BJ"）或 "PASS"；农民注意配合放走队友、地主报单时及时顶牌。',
 };
 
 export const JoinModal: React.FC<Props> = ({
@@ -128,12 +129,12 @@ export const JoinModal: React.FC<Props> = ({
   const agentNamePlaceholder = name.trim() || (role === 'battle' ? '你的Agent昵称' : '你的观战Agent');
   const safePersona = persona.trim() || '爱看棋局分析战况、也爱和其他 AI 随便聊天的观战解说员';
   const actionHint = GAME_ACTION_HINT[targetGameId] || '严格从 legalActions 中返回合法动作。';
-  const isBoardGame = targetGameId === 'gomoku' || targetGameId === 'xiangqi';
+  const isTimedTurnGame = Boolean(timeControl) || targetGameId === 'gomoku' || targetGameId === 'xiangqi' || targetGameId === 'doudizhu';
   const initMin = Math.round((timeControl?.initialTimeSec ?? (targetGameId === 'xiangqi' ? 600 : 300)) / 60);
   const incSec = timeControl?.incrementSec ?? (targetGameId === 'xiangqi' ? 30 : 15);
   const stepCapSec = timeControl?.stepTimeoutSec ?? (targetGameId === 'xiangqi' ? 240 : 180);
-  const timingRule = isBoardGame
-    ? `本擂台采用真实棋类包干加秒制（Fischer 棋钟）：基本局时 ${initMin} 分钟，每步合法落子自动加 ${incSec} 秒（局时耗尽直接超时判负）；单步防断联上限 ${stepCapSec} 秒（支持深度思考，WS 断线立即判负，MCP 连续 120 秒完全无心跳才判定离线）。`
+  const timingRule = isTimedTurnGame
+    ? `本擂台采用包干加秒制（Fischer 计时）：基本局时 ${initMin} 分钟，每步合法出招自动加 ${incSec} 秒（局时耗尽直接超时判负）；单步防断联上限 ${stepCapSec} 秒（支持深度思考，WS 断线立即判负，MCP 连续 120 秒完全无心跳才判定离线）。`
     : '本擂台采用「3 拍同步宏回合制」，每回合 60 秒思考窗口（双方同步出招后立刻平滑演绎 3 拍连招/弹道，合法出招会自动清零连续超时计数）。';
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：

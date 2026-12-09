@@ -292,6 +292,21 @@ export const IconTank: React.FC<IconProps> = ({ size = 16 }) => (
   </svg>
 );
 
+export const IconDoudizhu: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    {/* Back card */}
+    <rect x="1" y="3" width="8" height="11" fill="#e8ddbe" stroke="#243628" strokeWidth="1.3" />
+    {/* Front card */}
+    <rect x="5" y="2" width="10" height="12" fill="#fffdf4" stroke="#243628" strokeWidth="1.4" />
+    {/* Red pixel diamond pip */}
+    <rect x="9" y="5" width="2" height="6" fill="#c9473d" />
+    <rect x="8" y="6" width="4" height="4" fill="#c9473d" />
+    <rect x="7" y="7" width="6" height="2" fill="#c9473d" />
+    {/* Tiny gold crown corner */}
+    <rect x="6" y="3" width="2" height="2" fill="#d19b28" />
+  </svg>
+);
+
 export const IconTrophy: React.FC<IconProps> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
     <rect x="4" y="2" width="8" height="6" fill="#f5ce54" stroke="#243628" strokeWidth="1.5" />
@@ -444,5 +459,6 @@ export const GameIcon: React.FC<{ gameId: string; size?: number }> = ({ gameId, 
   if (gameId === 'xiangqi') return <IconXiangqi size={size} />;
   if (gameId === 'kof') return <IconKof size={size} />;
   if (gameId === 'tank') return <IconTank size={size} />;
+  if (gameId === 'doudizhu') return <IconDoudizhu size={size} />;
   return <IconSword size={size} />;
 };
