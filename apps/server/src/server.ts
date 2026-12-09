@@ -370,6 +370,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       };
 
       if (db.saveMatchReflection(matchId, reflection)) {
+        arenas.get(pending.gameId)?.applyMatchReflection(matchId, reflection);
         io.emit('match:reflection', {
           matchId,
           gameId: pending.gameId,
@@ -746,6 +747,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             submittedAt: Date.now(),
           };
           if (db.saveMatchReflection(payload.matchId, reflection)) {
+            arenas.get(pending.gameId)?.applyMatchReflection(payload.matchId, reflection);
             io.emit('match:reflection', {
               matchId: payload.matchId,
               gameId: pending.gameId,

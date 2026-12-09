@@ -338,7 +338,7 @@ export class ByokDriver implements AgentDriver {
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
     if (!this.apiKey || !this.alive) return null;
-    const effectiveTimeout = Math.max(4000, req.timeoutMs || 10_000);
+    const effectiveTimeout = Math.max(4000, req.timeoutMs || 30_000);
     const controller = new AbortController();
     this.activePostMatchAbort = controller;
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
@@ -352,7 +352,7 @@ export class ByokDriver implements AgentDriver {
         JSON.stringify({
           model: this.model,
           temperature: 0.65,
-          max_tokens: withThinkingOff ? 420 : 1200,
+          max_tokens: withThinkingOff ? 520 : 1500,
           ...(withThinkingOff ? { thinking: { type: 'disabled' } } : {}),
           messages: [
             {
@@ -599,7 +599,7 @@ export class WsAgentDriver implements AgentDriver {
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
     if (!this.socket.connected) return null;
-    const effectiveTimeout = Math.max(3000, req.timeoutMs || 10_000);
+    const effectiveTimeout = Math.max(3000, req.timeoutMs || 30_000);
 
     return new Promise<DriverPostMatchResult | null>((resolve) => {
       let settled = false;
@@ -904,7 +904,7 @@ export class HttpPollAgentDriver implements AgentDriver {
 
   async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
     if (!this.isConnected()) return null;
-    const effectiveTimeout = Math.max(3000, req.timeoutMs || 15_000);
+    const effectiveTimeout = Math.max(3000, req.timeoutMs || 30_000);
 
     return new Promise<DriverPostMatchResult | null>((resolve) => {
       let settled = false;

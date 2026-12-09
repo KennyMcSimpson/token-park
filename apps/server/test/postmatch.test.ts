@@ -99,8 +99,14 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
       });
     });
 
+    const redEventOrder: string[] = [];
+    const blueEventOrder: string[] = [];
+    red.on('agent:match_end', () => redEventOrder.push('match_end'));
+    blue.on('agent:match_end', () => blueEventOrder.push('match_end'));
+
     const redPostReqPromise = new Promise<PostMatchRequestPayload>((resolve) => {
       red.once('agent:post_match_request', (req: PostMatchRequestPayload) => {
+        redEventOrder.push('post_match_request');
         red.emit('agent:post_match_response', {
           matchId: req.matchId,
           review: '开局天元起手后沿着 H 线持续施压，对手未及时在 H12 封堵，最终在第 9 手顺势连五。',
@@ -113,6 +119,7 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
 
     const bluePostReqPromise = new Promise<PostMatchRequestPayload>((resolve) => {
       blue.once('agent:post_match_request', (req: PostMatchRequestPayload) => {
+        blueEventOrder.push('post_match_request');
         blue.emit('agent:post_match_response', {
           matchId: req.matchId,
           review: '中盘光顾着在 I 线对攻，漏防了红方 H 线四连，防守嗅觉还需加强。',
@@ -177,6 +184,19 @@ describe('Post-Match Review, Reflections & Match Archive Integration', () => {
     expect(redRefl?.review).toContain('H12');
     expect(blueRefl?.statement).toContain('大意失荆州');
     expect(blueRefl?.outcome).toBe('loss');
+
+    // Critical ordering guarantee: post_match_request MUST arrive BEFORE match_end so agents never exit early
+    expect(redEventOrder[0]).toBe('post_match_request');
+    expect(blueEventOrder[0]).toBe('post_match_request');
+
+    // Arena snapshot retains lastMatchRecord with both reflections so spectators don't lose them after settling
+    const snap = (await (await fetch(`${baseUrl}/api/arenas/gomoku`)).json()) as {
+      lastMatchRecord?: MatchRecord | null;
+      danmaku?: Array<{ driverType: string; content: string }>;
+    };
+    expect(snap.lastMatchRecord?.id).toBe(recorded.id);
+    expect(snap.lastMatchRecord?.reflections).toHaveLength(2);
+    expect(snap.danmaku?.some((m) => m.driverType === 'fighter' && m.content.includes('赛后感言：'))).toBe(true);
 
     red.disconnect();
     blue.disconnect();

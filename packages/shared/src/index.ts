@@ -197,6 +197,7 @@ export interface ArenaSnapshot {
   commentary: CommentaryEntry[];
   danmaku: DanmakuMessage[];
   postMatchReflections?: MatchReflection[];
+  lastMatchRecord?: MatchRecord | null;
 }
 
 export interface MatchParticipantRecord {

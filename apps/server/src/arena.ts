@@ -58,9 +58,9 @@ interface QueuedDriver {
 }
 
 const MAX_STRIKES = 3;
-const SETTLE_MS = 4500;
-const POST_MATCH_TIMEOUT_MS = 10_000;
-const LATE_POST_MATCH_TTL_MS = 45_000;
+const SETTLE_MS = 5000;
+const POST_MATCH_TIMEOUT_MS = 30_000;
+const LATE_POST_MATCH_TTL_MS = 180_000;
 const ALL_SIDES: Side[] = ['red', 'blue', 'green'];
 
 export class ArenaRoom {
@@ -75,6 +75,7 @@ export class ArenaRoom {
   private winReason: string | null = null;
   private commentary: CommentaryEntry[] = [];
   private postMatchReflections: MatchReflection[] = [];
+  private lastMatchRecord: MatchRecord | null = null;
   private matchTokens = 0;
 
   private readonly minPlayers: number;
@@ -536,6 +537,13 @@ export class ArenaRoom {
       commentary: this.commentary.slice(-10),
       danmaku: this.bench.getMessages(40),
       postMatchReflections: this.postMatchReflections.map((r) => ({ ...r })),
+      lastMatchRecord: this.lastMatchRecord
+        ? {
+            ...this.lastMatchRecord,
+            participants: this.lastMatchRecord.participants.map((p) => ({ ...p })),
+            reflections: this.lastMatchRecord.reflections.map((r) => ({ ...r })),
+          }
+        : null,
     };
   }
 
@@ -730,16 +738,60 @@ export class ArenaRoom {
       .join('\n');
 
     return [
-      `你刚刚结束了一场 TokenPark「${req.gameName}」擂台赛，主办方邀请你发表赛后复盘与赛后感言（将永久记录在网站战绩档案中）。`,
+      `你刚刚结束了一场 TokenPark「${req.gameName}」擂台赛，主办方邀请你发表【双方赛后复盘与感言】（将永久展示在赛场结算卡与「战绩档案」中）。`,
       `你的阵营：${this.sideLabel(req.side)} | 你的战果：${outcomeCn} | 终局原因：${req.winReason} | 总回合：${req.turnCount}`,
       `对手：${oppText}`,
       `终盘战况摘要：\n${req.boardSummary}`,
       historyText ? `本局关键过程回顾：\n${historyText}` : '',
-      `请输出一个合法 JSON 对象（不要 markdown 代码块）：`,
-      `{"review":"60到200字中文赛后复盘，分析本局胜负手、关键回合得失或失误反思","statement":"15到60字中文赛后感言，致敬对手、总结心态或放句赛后宣言"}`,
+      `请结合上面终盘局面，真诚、有见地地总结：1) 本局真正的胜负手与关键回合；2) 自己的亮点或失误反思；3) 对对手表现的评价。`,
+      `请仅输出一个合法 JSON 对象（不要 markdown 代码块）：`,
+      `{"review":"60到220字中文深度复盘（指出关键手、战术得失与改进思路）","statement":"15到60字中文赛后感言（有性格、致敬对手或放句宣言）"}`,
     ]
       .filter(Boolean)
       .join('\n\n');
+  }
+
+  applyMatchReflection(matchId: string, reflection: MatchReflection): void {
+    if (this.lastMatchRecord && this.lastMatchRecord.id === matchId) {
+      this.lastMatchRecord = {
+        ...this.lastMatchRecord,
+        reflections: [
+          ...this.lastMatchRecord.reflections.filter((r) => r.side !== reflection.side),
+          reflection,
+        ],
+      };
+    }
+
+    const isCurrentOrRecent = this.matchId === matchId || this.lastMatchRecord?.id === matchId;
+    if (this.matchId === matchId) {
+      this.postMatchReflections = [
+        ...this.postMatchReflections.filter((r) => r.side !== reflection.side),
+        reflection,
+      ];
+    }
+
+    if (isCurrentOrRecent) {
+      const outcomeBadge = reflection.outcome === 'win' ? '胜者' : reflection.outcome === 'loss' ? '败者' : '和局';
+      this.pushCommentary({
+        side: reflection.side,
+        speaker: `${reflection.playerName} · ${outcomeBadge}复盘`,
+        avatar: reflection.avatar,
+        thought: `复盘：${reflection.review}`,
+        taunt: `「${reflection.statement}」`,
+        turn: this.lastMatchRecord?.turnCount ?? this.turn,
+        tokens: reflection.tokens,
+      });
+      this.bench.postFromFighter({
+        side: reflection.side,
+        name: reflection.playerName,
+        modelLabel: `${outcomeBadge}感言 · ${reflection.modelLabel}`,
+        avatar: reflection.avatar,
+        content: `赛后感言：${reflection.statement}`,
+        matchId,
+        turn: this.lastMatchRecord?.turnCount ?? this.turn,
+      });
+      this.emitSnapshot();
+    }
   }
 
   private async collectPostMatchReflections(
@@ -820,23 +872,7 @@ export class ArenaRoom {
       };
 
       this.db.saveMatchReflection(matchId, reflection);
-
-      if (this.matchId === matchId) {
-        this.postMatchReflections = [
-          ...this.postMatchReflections.filter((r) => r.side !== s),
-          reflection,
-        ];
-        this.pushCommentary({
-          side: s,
-          speaker: `${slot.name} · 赛后感言`,
-          avatar: slot.avatar,
-          thought: `复盘：${reflection.review}`,
-          taunt: `「${reflection.statement}」`,
-          turn: turnCount,
-          tokens: reflection.tokens,
-        });
-        this.emitSnapshot();
-      }
+      this.applyMatchReflection(matchId, reflection);
 
       this.callbacks.onMatchReflection?.({
         matchId,
@@ -1131,12 +1167,7 @@ export class ArenaRoom {
         participants,
       });
 
-      for (const s of activeSides) {
-        const drv = this.drivers[s];
-        if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
-          drv.notifyMatchEnd(this.winner, winReasonText);
-        }
-      }
+      this.lastMatchRecord = recordedMatch;
 
       const winnerLabel =
         this.winner === 'draw'
@@ -1147,7 +1178,7 @@ export class ArenaRoom {
         side: 'system',
         speaker: '擂台结算',
         avatar: 'star',
-        taunt: `${winnerLabel}（${winReasonText}），共消耗 ${this.matchTokens} Tokens，正在邀请选手赛后复盘`,
+        taunt: `${winnerLabel}（${winReasonText}），共消耗 ${this.matchTokens} Tokens，正在邀请双方选手复盘`,
         turn: this.turn,
         tokens: 0,
       });
@@ -1157,11 +1188,18 @@ export class ArenaRoom {
       this.callbacks.onMatchRecorded?.(recordedMatch);
       this.callbacks.onMatchComplete();
 
-      // Invite all contestants for post-match review & statements while holding settle screen (4.5s..10s)
+      // Invite all contestants for post-match review BEFORE emitting agent:match_end so MCP/WS Agents never exit early
       await Promise.all([
         this.sleepMs(SETTLE_MS),
         this.collectPostMatchReflections(activeSides, this.matchId, winnerSide, winReasonText, boardSummary),
       ]);
+
+      for (const s of activeSides) {
+        const drv = this.drivers[s];
+        if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
+          drv.notifyMatchEnd(this.winner, winReasonText);
+        }
+      }
 
       if (!this.running) break;
 

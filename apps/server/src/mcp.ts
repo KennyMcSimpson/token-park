@@ -442,7 +442,22 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         statement: String(args.statement || ''),
       });
       if (!res.ok) return textResult(res, true);
-      return textResult({ ok: true, message: '赛后复盘与感言已永久收录到 TokenPark 战绩档案！' });
+      const entry = ctx.getHttpAgent(token);
+      const arena = entry ? ctx.arenas.get(entry.gameId) : undefined;
+      const snap = arena?.getSnapshot();
+      const stillSeated = Boolean(
+        entry &&
+          snap &&
+          (snap.red?.id === entry.driver.id || snap.blue?.id === entry.driver.id || snap.green?.id === entry.driver.id),
+      );
+      return textResult({
+        ok: true,
+        matchId: String(args.matchId || ''),
+        stillOnStage: stillSeated,
+        message: stillSeated
+          ? '赛后复盘与感言已永久收录并展示在赛场结算卡！你仍在擂台守擂，可继续调用 tokenpark_wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。'
+          : '赛后复盘与感言已永久收录到 TokenPark 战绩档案与赛场复盘卡！如需再来一局可重新调用 tokenpark_join_arena。',
+      });
     }
 
     if (name === 'tokenpark_leave_arena') {

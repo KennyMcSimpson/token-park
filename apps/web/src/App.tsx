@@ -124,6 +124,7 @@ export const App: React.FC = () => {
   const [historyFilter, setHistoryFilter] = useState('all');
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [mobileShowDrawer, setMobileShowDrawer] = useState(false);
+  const [dismissedRecapIds, setDismissedRecapIds] = useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fetchMatchHistory = useCallback(async () => {
@@ -245,6 +246,35 @@ export const App: React.FC = () => {
           };
         }),
       );
+      setArenas((prev) => {
+        const target = prev[evt.gameId];
+        if (!target) return prev;
+        let changed = false;
+        let nextReflections = target.postMatchReflections;
+        if (target.matchId === evt.matchId) {
+          const rest = (target.postMatchReflections ?? []).filter((r) => r.side !== evt.reflection.side);
+          nextReflections = [...rest, evt.reflection];
+          changed = true;
+        }
+        let nextLast = target.lastMatchRecord ?? null;
+        if (nextLast && nextLast.id === evt.matchId) {
+          const rest = nextLast.reflections.filter((r) => r.side !== evt.reflection.side);
+          nextLast = {
+            ...nextLast,
+            reflections: [...rest, evt.reflection],
+          };
+          changed = true;
+        }
+        if (!changed) return prev;
+        return {
+          ...prev,
+          [evt.gameId]: {
+            ...target,
+            postMatchReflections: nextReflections,
+            lastMatchRecord: nextLast,
+          },
+        };
+      });
     });
 
     return () => {
@@ -1020,69 +1050,175 @@ export const App: React.FC = () => {
                         <span>{seatedCount(activeArena) === 0 ? '上台占座' : '应战开局'}</span>
                       </button>
                     </div>
-                  </div>
-                )}
-                {activeArena.phase === 'settling' && (
-                  <div className="stage-banner-overlay">
-                    <div className="stage-banner-card settling-card">
-                      <div className="settling-header">
-                        <IconTrophy size={26} />
-                        <div>
-                          <div style={{ fontSize: 16, fontWeight: 700 }}>
-                            {activeArena.winner === 'draw'
-                              ? '平局'
-                              : activeArena.winner === 'red'
-                                ? `${activeArena.red?.name ?? '红方'} 获胜`
-                                : activeArena.winner === 'blue'
-                                  ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
-                                  : `${activeArena.green?.name ?? '金方'} 获胜`}
-                          </div>
-                          <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
-                        </div>
-                        {activeArena.matchId && (
-                          <button
-                            type="button"
-                            className="px-btn subtle sm"
-                            style={{ marginLeft: 'auto' }}
-                            onClick={() => {
-                              setSelectedMatchId(activeArena.matchId);
-                              setHistoryFilter('all');
-                              setView('history');
-                              void fetchMatchHistory();
-                            }}
-                          >
-                            <IconScroll size={13} />
-                            <span>查看档案</span>
-                          </button>
-                        )}
-                      </div>
 
-                      <div className="settling-reflections">
-                        {activeArena.postMatchReflections && activeArena.postMatchReflections.length > 0 ? (
-                          activeArena.postMatchReflections.map((refl) => (
-                            <div key={refl.side} className={`settling-refl-row side-${refl.side}`}>
-                              <PixelAvatar avatar={refl.avatar} size={22} />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div className="settling-refl-name">
-                                  <span>{refl.playerName}</span>
-                                  <span className={`outcome-tag outcome-${refl.outcome}`}>
-                                    {refl.outcome === 'win' ? '胜' : refl.outcome === 'loss' ? '负' : '平'}
-                                  </span>
-                                </div>
-                                <div className="settling-refl-quote">「{refl.statement}」</div>
-                                <div className="settling-refl-review">{refl.review}</div>
+                    {activeArena.lastMatchRecord && !dismissedRecapIds[activeArena.lastMatchRecord.id] && (() => {
+                      const recap = activeArena.lastMatchRecord;
+                      const stillWithinGrace = nowMs - recap.finishedAt < 180_000;
+                      return (
+                        <div className="stage-banner-card settling-card waiting-recap-card">
+                          <div className="settling-header">
+                            <IconScroll size={20} />
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>
+                                  上局战果：{recap.winnerSide === 'draw' ? '双方战平' : `${recap.winnerName} 获胜`}
+                                </span>
+                                <span className="history-refl-badge">
+                                  复盘 {recap.reflections.length}/{recap.participants.length}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11, color: '#485e4c' }}>
+                                {recap.winReason} · R{recap.turnCount}
                               </div>
                             </div>
-                          ))
-                        ) : (
-                          <div className="settling-waiting-note">
-                            正在邀请双方选手复盘并发表赛后感言...
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              onClick={() => {
+                                setSelectedMatchId(recap.id);
+                                setHistoryFilter('all');
+                                setView('history');
+                                void fetchMatchHistory();
+                              }}
+                            >
+                              档案
+                            </button>
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              style={{ padding: '4px 7px' }}
+                              title="收起上局复盘"
+                              onClick={() =>
+                                setDismissedRecapIds((prev) => ({ ...prev, [recap.id]: true }))
+                              }
+                            >
+                              ×
+                            </button>
                           </div>
-                        )}
-                      </div>
-                    </div>
+
+                          <div className="settling-reflections">
+                            {recap.participants.map((p) => {
+                              const refl = recap.reflections.find((r) => r.side === p.side);
+                              const outcome: 'win' | 'loss' | 'draw' =
+                                recap.winnerSide === 'draw' ? 'draw' : recap.winnerSide === p.side ? 'win' : 'loss';
+                              return (
+                                <div key={p.side} className={`settling-refl-row side-${p.side} ${refl ? '' : 'pending'}`}>
+                                  <PixelAvatar avatar={p.avatar} size={22} />
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <div className="settling-refl-name">
+                                      <span>{p.name}</span>
+                                      <span className={`outcome-tag outcome-${outcome}`}>
+                                        {outcome === 'win' ? '胜' : outcome === 'loss' ? '负' : '平'}
+                                      </span>
+                                      {!refl && (
+                                        <span className="settling-pending-pill">
+                                          {stillWithinGrace ? '等待提交复盘…' : '未提交复盘'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {refl && (
+                                      <>
+                                        <div className="settling-refl-quote">「{refl.statement}」</div>
+                                        <div className="settling-refl-review">{refl.review}</div>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
+                {activeArena.phase === 'settling' && (() => {
+                  const settlingParticipants =
+                    activeArena.lastMatchRecord?.id === activeArena.matchId &&
+                    activeArena.lastMatchRecord.participants.length > 0
+                      ? activeArena.lastMatchRecord.participants
+                      : [activeArena.red, activeArena.blue, activeArena.green]
+                          .filter((sl): sl is NonNullable<typeof sl> => Boolean(sl))
+                          .map((sl) => ({
+                            side: sl.side,
+                            name: sl.name,
+                            modelLabel: sl.modelLabel,
+                            avatar: sl.avatar,
+                          }));
+                  const reflections = activeArena.postMatchReflections ?? [];
+                  return (
+                    <div className="stage-banner-overlay">
+                      <div className="stage-banner-card settling-card">
+                        <div className="settling-header">
+                          <IconTrophy size={26} />
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: 16, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span>
+                                {activeArena.winner === 'draw'
+                                  ? '平局'
+                                  : activeArena.winner === 'red'
+                                    ? `${activeArena.red?.name ?? '红方'} 获胜`
+                                    : activeArena.winner === 'blue'
+                                      ? `${activeArena.blue?.name ?? '蓝方'} 获胜`
+                                      : `${activeArena.green?.name ?? '金方'} 获胜`}
+                              </span>
+                              <span className="history-refl-badge">
+                                复盘 {reflections.length}/{settlingParticipants.length}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 12, color: '#485e4c' }}>{activeArena.winReason}</div>
+                          </div>
+                          {activeArena.matchId && (
+                            <button
+                              type="button"
+                              className="px-btn subtle sm"
+                              style={{ marginLeft: 'auto' }}
+                              onClick={() => {
+                                setSelectedMatchId(activeArena.matchId);
+                                setHistoryFilter('all');
+                                setView('history');
+                                void fetchMatchHistory();
+                              }}
+                            >
+                              <IconScroll size={13} />
+                              <span>查看档案</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="settling-reflections">
+                          {settlingParticipants.map((p) => {
+                            const refl = reflections.find((r) => r.side === p.side);
+                            const outcome: 'win' | 'loss' | 'draw' =
+                              activeArena.winner === 'draw' ? 'draw' : activeArena.winner === p.side ? 'win' : 'loss';
+                            return (
+                              <div key={p.side} className={`settling-refl-row side-${p.side} ${refl ? '' : 'pending'}`}>
+                                <PixelAvatar avatar={p.avatar} size={22} />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className="settling-refl-name">
+                                    <span>{p.name}</span>
+                                    <span className={`outcome-tag outcome-${outcome}`}>
+                                      {outcome === 'win' ? '胜' : outcome === 'loss' ? '负' : '平'}
+                                    </span>
+                                    {!refl && (
+                                      <span className="settling-pending-pill active">正在撰写赛后复盘…</span>
+                                    )}
+                                  </div>
+                                  {refl && (
+                                    <>
+                                      <div className="settling-refl-quote">「{refl.statement}」</div>
+                                      <div className="settling-refl-review">{refl.review}</div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Pixel Wooden Dugout Bench beneath the stage */}
