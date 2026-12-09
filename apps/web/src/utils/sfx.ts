@@ -153,14 +153,20 @@ class RetroSfxEngine {
     this.playNoise(0.03, 2400, 0.08);
   }
 
-  chessCapture(): void {
-    this.playTone(240, 95, 0.09, 'square', 0.15);
-    this.playNoise(0.06, 1300, 0.16);
+  chessCapture(heavy = false): void {
+    // Crisp wooden slam + impact burst (heavier resonance for Rook/Cannon/Knight captures)
+    this.playNoise(heavy ? 0.11 : 0.075, heavy ? 950 : 1400, heavy ? 0.24 : 0.18);
+    this.playTone(heavy ? 210 : 260, heavy ? 62 : 92, heavy ? 0.14 : 0.095, 'square', heavy ? 0.2 : 0.16);
+    this.playTone(heavy ? 120 : 155, 48, 0.12, 'triangle', heavy ? 0.19 : 0.14, 0.01);
   }
 
   chessCheck(): void {
-    this.playTone(660, 880, 0.1, 'square', 0.13);
-    this.playTone(880, 1175, 0.14, 'square', 0.13, 0.1);
+    // Dramatic battle drum thump + sharp arcade brass/gong warning chime
+    this.playNoise(0.14, 720, 0.22, 0);
+    this.playTone(150, 52, 0.18, 'triangle', 0.22, 0);
+    this.playTone(659, 880, 0.11, 'square', 0.15, 0.02);
+    this.playTone(880, 1318, 0.18, 'square', 0.16, 0.11);
+    this.playTone(1318, 1175, 0.22, 'triangle', 0.12, 0.16);
   }
 
   victoryFanfare(): void {
