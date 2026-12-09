@@ -21,7 +21,7 @@ export type AvatarId =
   | 'dragon'
   | 'ghost';
 export type DriverType = 'bot' | 'byok' | 'ws';
-export type BenchDriverType = 'ws' | 'byok';
+export type BenchDriverType = 'ws' | 'byok' | 'viewer' | 'fighter';
 export type DanmakuTone = 'analysis' | 'hype' | 'banter' | 'chat';
 export type TurnMode = 'alternating' | 'simultaneous';
 export type ArenaPhase = 'waiting' | 'idle_demo' | 'matching' | 'playing' | 'settling';
@@ -392,6 +392,31 @@ export interface TurnResponsePayload {
     promptTokens?: number;
     completionTokens?: number;
   };
+}
+
+export interface ViewerDanmakuPayload {
+  gameId?: string;
+  content: string;
+  name?: string;
+  avatar?: AvatarId;
+  tone?: DanmakuTone;
+  replyToId?: string;
+}
+
+export interface FighterSayPayload {
+  content: string;
+  thought?: string;
+}
+
+export interface FighterSpeechEvent {
+  id: string;
+  gameId: string;
+  side: Side;
+  speaker: string;
+  avatar: AvatarId;
+  taunt: string;
+  turn: number;
+  timestamp: number;
 }
 
 export const AVATAR_IDS: AvatarId[] = [

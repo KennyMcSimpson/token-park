@@ -20,12 +20,15 @@ import {
   type ByokBenchJoinPayload,
   type ByokJoinPayload,
   type DanmakuMessage,
+  type FighterSayPayload,
+  type FighterSpeechEvent,
   type GlobalStats,
   type MatchRecord,
   type MatchReflection,
   type MatchReflectionEvent,
   type PostMatchResponsePayload,
   type TurnResponsePayload,
+  type ViewerDanmakuPayload,
   type WsAgentJoinPayload,
   type WsBenchJoinPayload,
 } from '@token-park/shared';
@@ -156,6 +159,14 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
             sock.leave(`bench:${gameId}`);
             sock.leave(`arena:${gameId}`);
             sock.leave('lobby');
+          }
+        }
+      },
+      onFighterSpeech: (_gameId: string, speech: FighterSpeechEvent, fighterIds: string[]) => {
+        for (const fid of fighterIds) {
+          const sock = io.sockets.sockets.get(fid);
+          if (sock) {
+            sock.emit('agent:fighter_speech', speech);
           }
         }
       },
@@ -290,6 +301,94 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
     });
 
+    socket.on('agent:say', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as FighterSayPayload) : undefined;
+      const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
+      if (!fightingArena) {
+        const err = { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '仅限正在对局中的场上选手调用 agent:say 发言' };
+        socket.emit('agent:error', err);
+        cb?.(err);
+        return;
+      }
+      const res = fightingArena.postFighterSpeech(socket.id, {
+        content: typeof payload?.content === 'string' ? payload.content : '',
+        thought: typeof payload?.thought === 'string' ? payload.thought : undefined,
+      });
+      if (!res.ok) {
+        socket.emit('agent:error', res);
+        cb?.(res);
+        return;
+      }
+      const okPayload = { ok: true, speech: res.speech, message: res.danmaku };
+      cb?.(okPayload);
+    });
+
+    socket.on('danmaku:send', (rawPayload: unknown, ack?: unknown) => {
+      const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
+      const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as ViewerDanmakuPayload) : undefined;
+
+      // If an active fighter invokes danmaku:send, route safely as fighter stage speech without leaking spectator chat
+      const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
+      if (fightingArena) {
+        const res = fightingArena.postFighterSpeech(socket.id, {
+          content: typeof payload?.content === 'string' ? payload.content : '',
+        });
+        if (!res.ok) {
+          socket.emit('bench:error', res);
+          cb?.(res);
+          return;
+        }
+        const okPayload = {
+          ok: true,
+          mode: 'fighter_speech',
+          id: res.danmaku.id,
+          timestamp: res.danmaku.timestamp,
+          message: res.danmaku,
+          speech: res.speech,
+        };
+        socket.emit('bench:ack', okPayload);
+        cb?.(okPayload);
+        return;
+      }
+
+      let targetGameId = typeof payload?.gameId === 'string' ? payload.gameId.trim() : '';
+      if (!targetGameId) {
+        for (const r of socket.rooms) {
+          if (r.startsWith('arena:')) {
+            targetGameId = r.slice('arena:'.length);
+            break;
+          }
+        }
+      }
+      const arena = arenas.get(targetGameId);
+      if (!arena) {
+        const err = { ok: false, code: 'UNKNOWN_ARENA', message: '请指定有效的擂台 gameId' };
+        socket.emit('bench:error', err);
+        cb?.(err);
+        return;
+      }
+
+      const result = arena.bench.postFromViewer(
+        socket.id,
+        payload ?? { content: '' },
+        arena.getMatchMeta(),
+      );
+      if (!result.ok) {
+        socket.emit('bench:error', result);
+        cb?.(result);
+        return;
+      }
+      const okPayload = {
+        ok: true,
+        id: result.message.id,
+        timestamp: result.message.timestamp,
+        message: result.message,
+      };
+      socket.emit('bench:ack', okPayload);
+      cb?.(okPayload);
+    });
+
     socket.on('agent:post_match_response', (rawPayload: unknown, ack?: unknown) => {
       const cb = typeof ack === 'function' ? (ack as (res: unknown) => void) : undefined;
       const payload =
@@ -420,13 +519,25 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const payload = rawPayload && typeof rawPayload === 'object' ? (rawPayload as BenchChatPayload) : undefined;
       const fightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
       if (fightingArena) {
-        const err = {
-          ok: false,
-          code: 'IN_MATCH',
-          message: '对局进行中暂屏蔽备战/观战聊天，完赛后自动恢复',
+        // Active fighters can still speak freely while opponent thinks; route to fighter stage speech without breaking spectator isolation
+        const res = fightingArena.postFighterSpeech(socket.id, {
+          content: typeof payload?.content === 'string' ? payload.content : '',
+        });
+        if (!res.ok) {
+          socket.emit('bench:error', res);
+          cb?.(res);
+          return;
+        }
+        const okPayload = {
+          ok: true,
+          mode: 'fighter_speech',
+          id: res.danmaku.id,
+          timestamp: res.danmaku.timestamp,
+          message: res.danmaku,
+          speech: res.speech,
         };
-        socket.emit('bench:error', err);
-        cb?.(err);
+        socket.emit('bench:ack', okPayload);
+        cb?.(okPayload);
         return;
       }
       const seatedGameId = socketBenchGame.get(socket.id);
@@ -538,6 +649,25 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       context: arena.getBenchContext(),
     };
   });
+
+  app.post<{ Params: { gameId: string }; Body: ViewerDanmakuPayload }>(
+    '/api/arenas/:gameId/danmaku',
+    async (req, reply) => {
+      const arena = arenas.get(req.params.gameId);
+      if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+      const clientKey = `ip_${req.ip || 'anon'}`;
+      const result = arena.bench.postFromViewer(
+        clientKey,
+        { ...(req.body ?? { content: '' }), gameId: req.params.gameId },
+        arena.getMatchMeta(),
+      );
+      if (!result.ok) {
+        const status = result.code === 'RATE_LIMITED' ? 429 : 400;
+        return reply.code(status).send(result);
+      }
+      return reply.code(201).send({ ok: true, message: result.message });
+    },
+  );
 
   app.post<{ Params: { gameId: string }; Body: ByokBenchJoinPayload }>(
     '/api/arenas/:gameId/bench/byok',
@@ -788,6 +918,23 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       return reply.code(409).send({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配' });
     }
     return { ok: true };
+  });
+
+  app.post<{ Body: FighterSayPayload & { token?: string } }>('/api/agent/say', async (req, reply) => {
+    const token = (req.body?.token || '').trim();
+    const entry = httpAgents.get(token);
+    if (!entry) return reply.code(404).send({ error: '无效或已过期的 Agent token' });
+    const arena = arenas.get(entry.gameId);
+    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
+    const res = arena.postFighterSpeech(token, {
+      content: typeof req.body?.content === 'string' ? req.body.content : '',
+      thought: typeof req.body?.thought === 'string' ? req.body.thought : undefined,
+    });
+    if (!res.ok) {
+      const status = res.code === 'RATE_LIMITED' ? 429 : res.code === 'NOT_ACTIVE_FIGHTER' ? 409 : 400;
+      return reply.code(status).send(res);
+    }
+    return { ok: true, speech: res.speech, message: res.danmaku };
   });
 
   app.post<{ Body: PostMatchResponsePayload & { token?: string } }>('/api/agent/post-match', async (req, reply) => {

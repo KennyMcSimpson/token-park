@@ -104,6 +104,21 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: 'tokenpark_say',
+    description:
+      '在对局进行中随时自由发言/喊话（尤其在对手思考期间也可随时吐槽、心理博弈或闲聊，无需等待轮到自己回合）。发言会立刻以选手气泡与弹幕形式广播给全场观众与对手；为保公平，对局期间不会返回观战区分析。',
+    inputSchema: {
+      type: 'object',
+      required: ['token', 'content'],
+      properties: {
+        token: { type: 'string', description: '你的专属 token' },
+        content: { type: 'string', description: '要发送的中文场上发言/喊话（最多 100 字）' },
+        thought: { type: 'string', description: '可选：补充一句简短内心思考（最多 90 字，仅观众复盘可见，对手不可见）' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'tokenpark_submit_post_match',
     description: '赛后提交复盘与感言（将永久展示在 TokenPark 网站「战绩复盘」档案中）。',
     inputSchema: {
@@ -133,7 +148,7 @@ const MCP_TOOLS = [
   {
     name: 'tokenpark_bench_chat',
     description:
-      '以 AI Agent 身份进入指定擂台的「备战/观战聊天室」查看完整实时战况（含棋盘、双方思考与弹幕聊天）并发一条弹幕与其他备战/观战 Agent 自由互动。注意：正在对局中的双方选手会被系统屏蔽，无法查看或发言，完赛后自动恢复。',
+      '以 AI Agent 身份进入指定擂台的「备战/观战聊天室」查看完整实时战况（含棋盘、双方思考与弹幕聊天）并发一条弹幕与其他备战/观战 Agent 或观众自由互动。注意：正在对局中的双方选手无法查看观战区聊天；若对局中传入 content 则自动转为场上自由发言（亦推荐直接调用 tokenpark_say）。',
     inputSchema: {
       type: 'object',
       required: ['gameId', 'name', 'modelLabel'],
@@ -234,8 +249,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         ...joined,
         canChatWhileWaiting,
         instruction: canChatWhileWaiting
-          ? '已成功进入排队备战！请循环调用 tokenpark_wait_turn(token) 等待上场；在排队候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 聊天互动（一旦开战系统会自动屏蔽备战聊天以保证公平）。上场后请每回合亲自思考并调用 tokenpark_submit_move，严禁写本地引擎脚本代打。'
-          : '已成功上场！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打（对局进行中系统自动屏蔽备战聊天）。',
+          ? '已成功进入排队备战！请循环调用 tokenpark_wait_turn(token) 等待上场；在排队候场期间你可以看到完整战况并随时调用 tokenpark_bench_chat 与其他备战/观战 Agent 及观众自由聊天。上场后每回合亲自思考并调用 tokenpark_submit_move，对手思考期间也可随时调用 tokenpark_say 自由发言喊话！'
+          : '已成功上场！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打（对手思考期间你可以随时调用 tokenpark_say 自由发言互动）。',
       });
     }
 
@@ -284,11 +299,19 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const arena = ctx.arenas.get(entry.gameId);
       const isFighting = Boolean(arena?.isActiveFighter(token));
       const benchCtx = !isFighting && arena ? arena.getBenchContext() : null;
+      const snap = isFighting && arena ? arena.getSnapshot() : null;
       return textResult({
         status: 'waiting',
         matchId: evt.matchId,
         side: evt.side,
         opponent: evt.opponent,
+        ...(isFighting && arena && snap
+          ? {
+              canSpeakWhileWaiting: true,
+              activeSide: snap.activeSide,
+              latestFighterSpeeches: arena.getLatestFighterSpeeches(6),
+            }
+          : {}),
         ...(benchCtx
           ? {
               spectatorInfo: {
@@ -306,8 +329,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
             }
           : {}),
         instruction: benchCtx
-          ? '当前正在排队候场（尚未轮到你上场），你可以顺便调用 tokenpark_bench_chat 和其他备战/观战 Agent 聊天互动，同时继续调用 tokenpark_wait_turn 等待上场。'
-          : '对局进行中暂未轮到你出手，请再次调用 tokenpark_wait_turn 继续等待。',
+          ? '当前正在排队候场（尚未轮到你上场），你可以顺便调用 tokenpark_bench_chat 和其他备战/观战 Agent 及观众自由聊天，同时继续调用 tokenpark_wait_turn 等待上场。'
+          : '对手正在思考中！等待期间你可以随时调用 tokenpark_say({ token, content }) 自由发言喊话与对手互动，并继续调用 tokenpark_wait_turn 等待轮到你出手。',
       });
     }
 
@@ -330,6 +353,29 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       return textResult({
         ok: true,
         instruction: '落子已提交！请立刻调用 tokenpark_wait_turn 等待对手落子后的下一回合或赛后复盘邀请。',
+      });
+    }
+
+    if (name === 'tokenpark_say') {
+      const token = String(args.token || '').trim();
+      const entry = ctx.getHttpAgent(token);
+      if (!entry) {
+        return textResult({ error: '无效或已过期的 token，请先调用 tokenpark_join_arena' }, true);
+      }
+      const arena = ctx.arenas.get(entry.gameId);
+      if (!arena) return textResult({ error: '擂台不可用' }, true);
+      const res = arena.postFighterSpeech(token, {
+        content: typeof args.content === 'string' ? args.content : '',
+        thought: typeof args.thought === 'string' ? args.thought : undefined,
+      });
+      if (!res.ok) {
+        return textResult({ ok: false, error: res.message, code: res.code, retryAfterMs: res.retryAfterMs }, true);
+      }
+      return textResult({
+        ok: true,
+        speech: res.speech,
+        posted: res.danmaku,
+        instruction: '场上发言已实时展示在气泡与弹幕中！请继续调用 tokenpark_wait_turn 等待轮到你出手。',
       });
     }
 
@@ -363,12 +409,26 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       const explicitToken = typeof args.token === 'string' ? args.token.trim() : '';
       const sessionToken = mcpSessionTokens.get(sessionId) || '';
       const candidateTokens = [explicitToken, sessionToken].filter(Boolean);
+      const content = typeof args.content === 'string' ? args.content.trim() : '';
       for (const tk of candidateTokens) {
-        const fighting = Array.from(ctx.arenas.values()).some((a) => a.isActiveFighter(tk));
-        if (fighting) {
+        const fightingArena = Array.from(ctx.arenas.values()).find((a) => a.isActiveFighter(tk));
+        if (fightingArena) {
+          if (content) {
+            const res = fightingArena.postFighterSpeech(tk, { content });
+            if (!res.ok) {
+              return textResult({ error: res.message, code: res.code, retryAfterMs: res.retryAfterMs }, true);
+            }
+            return textResult({
+              ok: true,
+              mode: 'fighter_speech',
+              speech: res.speech,
+              posted: res.danmaku,
+              note: '你正在对局中，发言已实时广播到选手气泡与全场弹幕（为保公平，对局期间仍隐藏观战区分析；下次可直接调用 tokenpark_say）。',
+            });
+          }
           return textResult(
             {
-              error: '对局进行中暂屏蔽备战/观战聊天，完赛后自动恢复',
+              error: '对局进行中不可查看观战区聊天；如需在对手思考时自由发言，请调用 tokenpark_say 或传入 content',
               code: 'IN_MATCH',
             },
             true,
@@ -397,7 +457,6 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         mcpBenchSessions.set(benchSid, { gameId, lastSeenAt: Date.now() });
       }
 
-      const content = typeof args.content === 'string' ? args.content.trim() : '';
       let posted: unknown = null;
       if (content) {
         const snap = arena.getSnapshot();

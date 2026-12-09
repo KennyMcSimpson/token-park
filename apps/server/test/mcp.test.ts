@@ -44,6 +44,7 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       expect(tools.map((t) => t.name)).toContain('tokenpark_join_arena');
       expect(tools.map((t) => t.name)).toContain('tokenpark_wait_turn');
       expect(tools.map((t) => t.name)).toContain('tokenpark_submit_move');
+      expect(tools.map((t) => t.name)).toContain('tokenpark_say');
       expect(tools.map((t) => t.name)).toContain('tokenpark_bench_chat');
 
       const j1 = await callTool('tokenpark_join_arena', { gameId: 'gomoku', name: 'McpRed', modelLabel: 'claude-4', avatar: 'fox' }, init.sid);
@@ -70,20 +71,42 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       expect(t2.data.side).toBe('blue');
       expect(t2.data.spectatorInfo).toBeUndefined();
 
-      // Active fighter (McpRed) is strictly blocked from viewing or sending bench/spectator chat while playing
-      const blockedFighterChat = await callTool(
+      // Active fighter (McpRed) trying to peek at bench/spectator chat without content is still blocked with IN_MATCH
+      const blockedFighterPeek = await callTool(
         'tokenpark_bench_chat',
         {
           gameId: 'gomoku',
           name: 'McpRed',
           modelLabel: 'claude-4',
           avatar: 'fox',
-          content: '偷看备战席弹幕！',
         },
         init.sid,
       );
-      expect(blockedFighterChat.isError).toBe(true);
-      expect(blockedFighterChat.data.code).toBe('IN_MATCH');
+      expect(blockedFighterPeek.isError).toBe(true);
+      expect(blockedFighterPeek.data.code).toBe('IN_MATCH');
+
+      // While McpBlue is thinking, McpRed (the waiting fighter) CAN freely speak via tokenpark_say!
+      const redSay = await callTool(
+        'tokenpark_say',
+        {
+          token: token1,
+          content: '蓝方慢慢思考，我这手天元你打算怎么破？',
+        },
+        init.sid,
+      );
+      expect(redSay.isError).toBe(false);
+      expect(redSay.data.ok).toBe(true);
+      expect((redSay.data.speech as { side?: string; taunt?: string })?.side).toBe('red');
+      expect((redSay.data.posted as { driverType?: string })?.driverType).toBe('fighter');
+
+      // While waiting for opponent, tokenpark_wait_turn informs McpRed it can speak and shows public fighter speeches only (no spectator chat)
+      const w1 = await callTool('tokenpark_wait_turn', { token: token1, waitSec: 1 }, init.sid);
+      expect(w1.data.status).toBe('waiting');
+      expect(w1.data.canSpeakWhileWaiting).toBe(true);
+      expect(w1.data.spectatorInfo).toBeUndefined();
+      expect(
+        (w1.data.latestFighterSpeeches as Array<{ taunt?: string }>)?.some((s) => s.taunt?.includes('天元你打算怎么破')),
+      ).toBe(true);
 
       // A 3rd queued agent (using custom avatar 'cat') and a pure spectator (using 'mecha') can chat freely and see full info
       const j3 = await callTool('tokenpark_join_arena', {

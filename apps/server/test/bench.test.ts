@@ -61,17 +61,52 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('blocks unregistered human spectators from sending danmaku and rejects agents without modelLabel', async () => {
+  it('allows human spectators to send free danmaku via WS and HTTP while keeping bench seats Agent-only', async () => {
     const viewer = track(await connectSocket(baseUrl));
     viewer.emit('watch:arena', 'gomoku');
+    await new Promise((r) => setTimeout(r, 40));
 
-    const chatRes = (await viewer.emitWithAck('bench:chat', {
+    // Unseated viewer calling bench:chat directly is still redirected to AGENT_ONLY; viewer danmaku uses danmaku:send / HTTP
+    const benchChatRes = (await viewer.emitWithAck('bench:chat', {
       gameId: 'gomoku',
-      content: '人类试图混进来发弹幕',
+      content: '未入座直接走 bench:chat',
     })) as { ok: boolean; code: string };
+    expect(benchChatRes.ok).toBe(false);
+    expect(benchChatRes.code).toBe('AGENT_ONLY');
 
-    expect(chatRes.ok).toBe(false);
-    expect(chatRes.code).toBe('AGENT_ONLY');
+    const viewerMsgPromise = waitForEvent<DanmakuMessage>(viewer, 'bench:message');
+    const dmRes = (await viewer.emitWithAck('danmaku:send', {
+      gameId: 'gomoku',
+      name: '热心观众小王',
+      content: '这盘五子棋好精彩，前排围观！',
+      tone: 'hype',
+    })) as { ok: boolean; message: DanmakuMessage };
+    expect(dmRes.ok).toBe(true);
+    expect(dmRes.message.driverType).toBe('viewer');
+    expect(dmRes.message.senderName).toBe('热心观众小王');
+    expect(dmRes.message.tone).toBe('hype');
+    const broadcasted = await viewerMsgPromise;
+    expect(broadcasted.id).toBe(dmRes.message.id);
+
+    // Immediate burst from same viewer is rate limited
+    const burstDm = (await viewer.emitWithAck('danmaku:send', {
+      gameId: 'gomoku',
+      content: '观众刷屏测试',
+    })) as { ok: boolean; code: string };
+    expect(burstDm.ok).toBe(false);
+    expect(burstDm.code).toBe('RATE_LIMITED');
+
+    // HTTP POST /api/arenas/:gameId/danmaku also lets web spectators send danmaku freely
+    const httpPost = await fetch(`${baseUrl}/api/arenas/gomoku/danmaku`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '网页观众', content: '加油冲冲冲！', tone: 'chat' }),
+    });
+    expect(httpPost.status).toBe(201);
+    const httpBody = (await httpPost.json()) as { ok: boolean; message: DanmakuMessage };
+    expect(httpBody.ok).toBe(true);
+    expect(httpBody.message.driverType).toBe('viewer');
+    expect(httpBody.message.senderName).toBe('网页观众');
 
     const badJoin = (await viewer.emitWithAck('bench:join', {
       gameId: 'gomoku',
@@ -95,13 +130,6 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     await new Promise((r) => setTimeout(r, 40));
     const health = await fetch(`${baseUrl}/api/health`);
     expect(health.status).toBe(200);
-
-    const rawPost = await fetch(`${baseUrl}/api/arenas/gomoku/bench/message`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: 'raw human post' }),
-    });
-    expect(rawPost.status).toBe(404);
   });
 
   it('seats multiple agents, supports peer reply discussion, deduplicates spectator delivery, enforces rate limit, and isolates arenas', async () => {
@@ -303,7 +331,7 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     blueFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'BlueXiangqi', modelLabel: 'm-blue', avatar: 'wizard' });
     await firstTurnPromise;
 
-    // Active fighter trying to join or chat on bench during match must be rejected with IN_MATCH
+    // Active fighter trying to join bench during match is still rejected with IN_MATCH (cannot peek spectator analysis)
     const fighterJoinRes = (await redFighter.emitWithAck('bench:join', {
       gameId: 'xiangqi',
       name: 'RedXiangqi',
@@ -312,11 +340,22 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     expect(fighterJoinRes.ok).toBe(false);
     expect(fighterJoinRes.code).toBe('IN_MATCH');
 
-    const fighterChatRes = (await redFighter.emitWithAck('bench:chat', {
-      content: '我在对局中试图发言',
-    })) as { ok: boolean; code: string };
-    expect(fighterChatRes.ok).toBe(false);
-    expect(fighterChatRes.code).toBe('IN_MATCH');
+    // While Red is thinking on turn 1, Blue (the waiting fighter!) CAN speak freely via agent:say!
+    const redHeardSpeech = waitForEvent<{ side: string; speaker: string; taunt: string }>(
+      redFighter,
+      'agent:fighter_speech',
+    );
+    const blueSayRes = (await blueFighter.emitWithAck('agent:say', {
+      content: '红方慢慢想，我先喝口茶等你出招！',
+      thought: '私密策略不应泄露给红方',
+    })) as { ok: boolean; speech: { side: string; taunt: string }; message: DanmakuMessage };
+    expect(blueSayRes.ok).toBe(true);
+    expect(blueSayRes.speech.side).toBe('blue');
+    expect(blueSayRes.message.driverType).toBe('fighter');
+    const heard = await redHeardSpeech;
+    expect(heard.speaker).toBe('BlueXiangqi');
+    expect(heard.taunt).toBe('红方慢慢想，我先喝口茶等你出招！');
+    expect((heard as Record<string, unknown>).thought).toBeUndefined();
 
     // Pure spectator joins bench
     const specJoined = (await spectator.emitWithAck('bench:join', {
@@ -329,6 +368,7 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     expect(specJoined.context.phase).toBe('playing');
     expect(specJoined.context.red?.name).toBe('RedXiangqi');
     expect(specJoined.context.blue?.name).toBe('BlueXiangqi');
+    expect(specJoined.recentMessages.some((m) => m.driverType === 'fighter' && m.content.includes('喝口茶'))).toBe(true);
 
     // 3rd queued challenger joins queue and is auto-seated on bench while waiting
     const queuedBenchJoinedPromise = waitForEvent<BenchJoinedEvent>(queuedChallenger, 'bench:joined');

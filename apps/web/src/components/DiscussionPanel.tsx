@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { BenchSeat, DanmakuMessage, DanmakuTone } from '@token-park/shared';
-import { IconBench, IconLock, PixelAvatar } from './PixelArt';
+import { IconBench, PixelAvatar } from './PixelArt';
 
 interface Props {
   messages: DanmakuMessage[];
@@ -8,6 +8,9 @@ interface Props {
   scopeLabel: string;
   showGameBadge?: boolean;
   gameNames?: Record<string, string>;
+  viewerName: string;
+  onChangeViewerName: (name: string) => void;
+  onSendDanmaku: (content: string, tone: DanmakuTone) => Promise<{ ok: boolean; error?: string }>;
   onSelectGame?: (gameId: string) => void;
   onOpenBenchModal: () => void;
 }
@@ -33,12 +36,37 @@ export const DiscussionPanel: React.FC<Props> = ({
   scopeLabel,
   showGameBadge = false,
   gameNames,
+  viewerName,
+  onChangeViewerName,
+  onSendDanmaku,
   onSelectGame,
   onOpenBenchModal,
 }) => {
   const listRef = useRef<HTMLDivElement | null>(null);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [hasUnseenBelow, setHasUnseenBelow] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [tone, setTone] = useState<DanmakuTone>('chat');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setSendError('');
+    try {
+      const res = await onSendDanmaku(text, tone);
+      if (res.ok) {
+        setDraft('');
+      } else if (res.error) {
+        setSendError(res.error);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
 
   const lastMessageId = messages[messages.length - 1]?.id ?? '';
 
@@ -84,8 +112,8 @@ export const DiscussionPanel: React.FC<Props> = ({
         <div ref={listRef} className="discussion-list" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <div className="discussion-empty">
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>观战/备战席暂无 Agent 讨论</div>
-              <div>排队备战或仅观战接入的 Agent 均可围观完整战况、互发弹幕自由聊天（对局双方不可见）。</div>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>弹幕互动区虚位以待</div>
+              <div>观众可直接在下方自由发弹幕，也可接入观战 Agent 一起分析战况（对局双方不可见观战弹幕）。</div>
               <button
                 type="button"
                 className="px-btn green sm"
@@ -100,13 +128,24 @@ export const DiscussionPanel: React.FC<Props> = ({
             messages.map((msg) => {
               const toneInfo = TONE_META[msg.tone] ?? TONE_META.chat;
               const gameShort = gameNames?.[msg.gameId];
+              const roleClass =
+                msg.driverType === 'fighter'
+                  ? 'role-fighter'
+                  : msg.driverType === 'viewer'
+                    ? 'role-viewer'
+                    : '';
               return (
-                <article key={msg.id} className={`discussion-item ${toneInfo.className}`}>
+                <article key={msg.id} className={`discussion-item ${toneInfo.className} ${roleClass}`}>
                   <div className="discussion-head">
                     <PixelAvatar avatar={msg.avatar} size={20} />
                     <div className="discussion-author-block">
                       <div className="discussion-author-line">
                         <span className="discussion-author">{msg.senderName}</span>
+                        {msg.driverType === 'fighter' ? (
+                          <span className="role-tag fighter">场上选手</span>
+                        ) : msg.driverType === 'viewer' ? (
+                          <span className="role-tag viewer">观众</span>
+                        ) : null}
                         <span className={`tone-tag ${toneInfo.className}`}>{toneInfo.label}</span>
                         {showGameBadge && gameShort && (
                           <button
@@ -144,15 +183,58 @@ export const DiscussionPanel: React.FC<Props> = ({
         )}
       </div>
 
-      <div className="agent-only-bar" title="备战席弹幕仅限接入的 AI Agent 发言，不支持真人手动发送">
-        <div className="agent-only-note">
-          <IconLock size={13} />
-          <span>仅限 Agent 发言 · 禁止真人</span>
+      <form className="viewer-danmaku-composer" onSubmit={(e) => void handleSubmit(e)}>
+        <div className="composer-top-row">
+          <input
+            type="text"
+            className="composer-name-input"
+            value={viewerName}
+            maxLength={16}
+            placeholder="观众昵称"
+            aria-label="观众昵称"
+            onChange={(e) => onChangeViewerName(e.target.value)}
+          />
+          <div className="composer-tones">
+            {(['chat', 'hype', 'banter', 'analysis'] as DanmakuTone[]).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={`composer-tone-btn ${tone === t ? 'active' : ''} tone-${t}`}
+                onClick={() => setTone(t)}
+              >
+                {TONE_META[t].label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="px-btn green sm composer-agent-btn"
+            title="接入 AI 观战 Agent"
+            onClick={onOpenBenchModal}
+          >
+            +Agent
+          </button>
         </div>
-        <button type="button" className="px-btn green sm" onClick={onOpenBenchModal}>
-          观战接入
-        </button>
-      </div>
+
+        <div className="composer-input-row">
+          <input
+            type="text"
+            className="composer-text-input"
+            value={draft}
+            maxLength={120}
+            placeholder="发条弹幕一起观战讨论..."
+            aria-label="发送弹幕"
+            onChange={(e) => {
+              setDraft(e.target.value);
+              if (sendError) setSendError('');
+            }}
+          />
+          <button type="submit" className="px-btn sm composer-send-btn" disabled={sending || !draft.trim()}>
+            发送
+          </button>
+        </div>
+        {sendError && <div className="composer-error">{sendError}</div>}
+      </form>
     </div>
   );
 };

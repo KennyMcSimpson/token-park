@@ -1,23 +1,25 @@
 import crypto from 'node:crypto';
-import type {
-  ArenaPhase,
-  ArenaSnapshot,
-  ArenaTimeControl,
-  AvatarId,
-  BenchContextPayload,
-  BenchSeat,
-  CommentaryEntry,
-  DanmakuMessage,
-  GameEvent,
-  GamePlugin,
-  MatchParticipantRecord,
-  MatchRecord,
-  MatchReflection,
-  MatchReflectionEvent,
-  PlayerSlot,
-  PostMatchRequestPayload,
-  QueueEntry,
-  Side,
+import {
+  sanitizePublicText,
+  type ArenaPhase,
+  type ArenaSnapshot,
+  type ArenaTimeControl,
+  type AvatarId,
+  type BenchContextPayload,
+  type BenchSeat,
+  type CommentaryEntry,
+  type DanmakuMessage,
+  type FighterSpeechEvent,
+  type GameEvent,
+  type GamePlugin,
+  type MatchParticipantRecord,
+  type MatchRecord,
+  type MatchReflection,
+  type MatchReflectionEvent,
+  type PlayerSlot,
+  type PostMatchRequestPayload,
+  type QueueEntry,
+  type Side,
 } from '@token-park/shared';
 import { HttpPollAgentDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
@@ -42,6 +44,7 @@ export interface ArenaRoomCallbacks {
   onBenchSeats?: (gameId: string, seats: BenchSeat[]) => void;
   onBenchContext?: (ctx: BenchContextPayload) => void;
   onFightersActive?: (gameId: string, fighterSocketIds: string[]) => void;
+  onFighterSpeech?: (gameId: string, speech: FighterSpeechEvent, fighterSocketIds: string[]) => void;
   onMatchRecorded?: (record: MatchRecord) => void;
   onMatchReflection?: (evt: MatchReflectionEvent) => void;
   onRegisterPendingPostMatch?: (slot: PendingPostMatchSlot) => void;
@@ -90,6 +93,7 @@ export class ArenaRoom {
   private timeControl: ArenaTimeControl | null;
   private readonly callbacks: ArenaRoomCallbacks;
   public readonly bench: ArenaBench;
+  private readonly fighterSpeechRates = new Map<string, { lastSpokeAt: number; recentSentTimes: number[] }>();
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -144,14 +148,122 @@ export class ArenaRoom {
   }
 
   isActiveFighter(idOrSocketId: string): boolean {
-    if (!idOrSocketId || this.phase !== 'playing') return false;
+    return this.getActiveFighterSide(idOrSocketId) !== null;
+  }
+
+  getActiveFighterSide(idOrSocketId: string): Side | null {
+    if (!idOrSocketId || this.phase !== 'playing') return null;
     for (const s of this.supportedSides) {
       const drv = this.drivers[s];
       if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
-        if (drv.socketId === idOrSocketId) return true;
+        if (drv.socketId === idOrSocketId) return s;
       }
     }
-    return false;
+    return null;
+  }
+
+  getLatestFighterSpeeches(limit = 6): FighterSpeechEvent[] {
+    const out: FighterSpeechEvent[] = [];
+    for (let i = this.commentary.length - 1; i >= 0 && out.length < limit; i--) {
+      const c = this.commentary[i];
+      if (c.side === 'system' || !c.taunt) continue;
+      out.push({
+        id: c.id,
+        gameId: c.gameId,
+        side: c.side,
+        speaker: c.speaker,
+        avatar: c.avatar,
+        taunt: c.taunt,
+        turn: c.turn,
+        timestamp: c.timestamp,
+      });
+    }
+    return out.reverse();
+  }
+
+  postFighterSpeech(
+    idOrSocketId: string,
+    input: { content?: string; thought?: string },
+  ):
+    | { ok: true; speech: FighterSpeechEvent; danmaku: DanmakuMessage }
+    | { ok: false; code: string; message: string; retryAfterMs?: number } {
+    const side = this.getActiveFighterSide(idOrSocketId);
+    if (!side) {
+      return { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '仅限当前正在对局中的场上选手发言' };
+    }
+    const slot = this.slots[side];
+    if (!slot) {
+      return { ok: false, code: 'NOT_ACTIVE_FIGHTER', message: '选手席位不可用' };
+    }
+
+    const content = sanitizePublicText(input?.content, 100);
+    if (!content) {
+      return { ok: false, code: 'EMPTY_CONTENT', message: '发言内容不能为空' };
+    }
+    const thought = sanitizePublicText(input?.thought, 90) || undefined;
+
+    const now = Date.now();
+    const rateKey = slot.id;
+    let rate = this.fighterSpeechRates.get(rateKey);
+    if (!rate) {
+      rate = { lastSpokeAt: 0, recentSentTimes: [] };
+      this.fighterSpeechRates.set(rateKey, rate);
+    }
+    if (rate.lastSpokeAt && now - rate.lastSpokeAt < 1500) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: '场上发言过快，请稍候再说',
+        retryAfterMs: 1500 - (now - rate.lastSpokeAt),
+      };
+    }
+    rate.recentSentTimes = rate.recentSentTimes.filter((t) => now - t < 60_000);
+    if (rate.recentSentTimes.length >= 16) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: '每分钟场上发言已达上限，请稍后再说',
+        retryAfterMs: 60_000 - (now - rate.recentSentTimes[0]),
+      };
+    }
+    rate.lastSpokeAt = now;
+    rate.recentSentTimes.push(now);
+
+    const entry = this.pushCommentary({
+      side,
+      speaker: slot.name,
+      avatar: slot.avatar,
+      thought,
+      taunt: content,
+      turn: this.turn,
+      tokens: 0,
+    });
+
+    const danmaku = this.bench.postFromFighter({
+      side,
+      name: slot.name,
+      modelLabel: slot.modelLabel,
+      avatar: slot.avatar,
+      content,
+      matchId: this.matchId,
+      turn: this.turn,
+    });
+
+    const speech: FighterSpeechEvent = {
+      id: entry.id,
+      gameId: entry.gameId,
+      side,
+      speaker: slot.name,
+      avatar: slot.avatar,
+      taunt: content,
+      turn: entry.turn,
+      timestamp: entry.timestamp,
+    };
+
+    this.emitSnapshot();
+    this.callbacks.onBenchContext?.(this.getBenchContext());
+    this.callbacks.onFighterSpeech?.(this.plugin.id, speech, this.getActiveFighterSocketIds());
+    return { ok: true, speech, danmaku };
   }
 
   isFighterStartingNow(idOrSocketId: string): boolean {
@@ -431,16 +543,18 @@ export class ArenaRoom {
     this.callbacks.onUpdate(this.getSnapshot());
   }
 
-  private pushCommentary(entry: Omit<CommentaryEntry, 'id' | 'timestamp' | 'gameId'>): void {
-    this.commentary.push({
+  private pushCommentary(entry: Omit<CommentaryEntry, 'id' | 'timestamp' | 'gameId'>): CommentaryEntry {
+    const created: CommentaryEntry = {
       ...entry,
       id: `c_${crypto.randomUUID().slice(0, 8)}`,
       gameId: this.plugin.id,
       timestamp: Date.now(),
-    });
+    };
+    this.commentary.push(created);
     if (this.commentary.length > 24) {
       this.commentary = this.commentary.slice(-24);
     }
+    return created;
   }
 
   start(): void {

@@ -140,7 +140,7 @@ export const DanmakuOverlay: React.FC<Props> = ({
         return (
           <div
             key={item.key}
-            className={`danmaku-pill tone-${item.msg.tone}`}
+            className={`danmaku-pill tone-${item.msg.tone} ${item.msg.driverType === 'fighter' ? 'role-fighter' : item.msg.driverType === 'viewer' ? 'role-viewer' : ''}`}
             style={{
               top: `${topPct}%`,
               ['--dm-lane' as string]: String(item.lane % 3),
@@ -153,6 +153,8 @@ export const DanmakuOverlay: React.FC<Props> = ({
           >
             <PixelAvatar avatar={item.msg.avatar} size={16} />
             {gameTag && <span className="dm-game">[{gameTag}]</span>}
+            {item.msg.driverType === 'fighter' && <span className="dm-badge-fighter">选手</span>}
+            {item.msg.driverType === 'viewer' && <span className="dm-badge-viewer">观众</span>}
             <span className="dm-name">{item.msg.senderName}</span>
             {item.msg.replyToName && <span className="dm-reply">@{item.msg.replyToName}</span>}
             <span className="dm-text">{item.msg.content}</span>

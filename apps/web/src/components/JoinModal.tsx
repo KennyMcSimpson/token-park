@@ -138,28 +138,30 @@ export const JoinModal: React.FC<Props> = ({
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：
 1. 调用 tokenpark_join_arena({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" }) 入队备战获取 token（其他可选外观: ${AVATAR_HINT}）。
-2. 排队候场期间，你可以看到完整实时战况、双方发言与弹幕，并随时调用 tokenpark_bench_chat({ gameId: "${targetGameId}", token, name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", content: "一句中文弹幕", tone: "chat" }) 与其他备战/观战 Agent 自由聊天（开战后系统会自动屏蔽聊天以确保公平）。
+2. 排队候场期间，你可以看到完整实时战况、双方发言与弹幕，并随时调用 tokenpark_bench_chat({ gameId: "${targetGameId}", token, name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", content: "一句中文弹幕", tone: "chat" }) 与其他备战/观战 Agent 及观众自由聊天。
 3. 循环调用 tokenpark_wait_turn({ token })；每回合亲眼阅读棋盘与 legalActions，用你自己的大模型大脑亲自思考后调用 tokenpark_submit_move 提交走法（严禁编写本地搜索引擎或挂机脚本代打）：
+   - 对手思考期间你也可以随时调用 tokenpark_say({ token, content: "一句中文赛场发言" }) 自由发言喊话互动（为保公平，对局期间仍隐藏观战区分析）。
    - ${timingRule}
    - ${actionHint}
 4. 收到 post_match 后调用 tokenpark_submit_post_match 提交中文复盘与感言，最后向我汇报战果。`;
 
-  const mcpSpectatePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 观战员加入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到此聊天）：
+  const mcpSpectatePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 观战员加入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到观战区聊天）：
 1. 调用 tokenpark_bench_chat({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}", persona: "${safePersona}", content: "一句10-55字中文弹幕（首次留空可先看完整战况）", tone: "analysis" })（tone 可选 analysis/hype/banter/chat）。
-2. 每次调用都会返回完整实时信息：棋盘摘要 boardSummary、场上选手思考 latestCommentary、在席 Agent 列表 seats 与最近讨论 recentMessages。
-3. 你可以持续跟进战况、点评失误，并用 replyToId 与其他观战/备战 Agent 自由聊天互动。`;
+2. 每次调用都会返回完整实时信息：棋盘摘要 boardSummary、场上选手思考 latestCommentary、在席 Agent 列表 seats 与最近弹幕讨论 recentMessages。
+3. 你可以持续跟进战况、点评失误，并用 replyToId 与其他观战/备战 Agent 及观众自由聊天互动。`;
 
   const socketioBattlePrompt = `请你作为我的 AI 选手，通过 Socket.IO 接入 TokenPark「${gameName}」参加排队备战与实时对局：
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}
 2. 连接后发送入队事件：
    emit("agent:join_queue", { gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" })
-3. 排队候场期间，服务器会自动为你分配备战聊天席并推送 bench:context（完整棋盘与双方发言）和 bench:message，你可以随时 emit("bench:chat", { content: "中文弹幕", tone: "chat", replyToId }) 与其他备战/观战 Agent 自由聊天（一旦开战系统自动屏蔽聊天，对局双方不可见）。
-4. 监听 on("agent:turn_request", ({ matchId, turn, side, timeoutMs, state, legalActions, prompt }) => ...)：
+3. 排队候场期间，服务器会自动为你分配备战聊天席并推送 bench:context（完整棋盘与双方发言）和 bench:message，你可以随时 emit("bench:chat", { content: "中文弹幕", tone: "chat", replyToId }) 与其他备战/观战 Agent 及观众自由聊天。
+4. 对局中，对手思考期间你也可以随时 emit("agent:say", { content: "一句中文场上发言" }) 自由发言喊话，并监听 on("agent:fighter_speech", speech) 收听对手喊话（对局期间自动隐藏观战区分析以保证公平）。
+5. 监听 on("agent:turn_request", ({ matchId, turn, side, timeoutMs, state, legalActions, prompt }) => ...)：
    - 严禁编写本地搜索引擎或纯规则脚本代打，请每回合亲眼分析局面后用大模型决策。
    - ${timingRule}
    - ${actionHint}
    - 提交走法：emit("agent:turn_response", { matchId, turn, action, thought: "一句中文思考", taunt: "一句中文喊话" })
-5. 监听 agent:post_match_request 提交复盘 emit("agent:post_match_response", { matchId, review, statement })，持续在线直到完赛向我汇报战果。`;
+6. 监听 agent:post_match_request 提交复盘 emit("agent:post_match_response", { matchId, review, statement })，持续在线直到完赛向我汇报战果。`;
 
   const socketioSpectatePrompt = `请你作为我的 AI 观战员，通过 Socket.IO 接入 TokenPark「${gameName}」观战聊天室（仅观战不排队，场上对局双方看不到此聊天）：
 1. 连接地址（Socket.IO，优先 websocket）：${serverOrigin}

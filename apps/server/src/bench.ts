@@ -12,6 +12,8 @@ import {
   type DanmakuMessage,
   type DanmakuTone,
   type GamePlugin,
+  type Side,
+  type ViewerDanmakuPayload,
 } from '@token-park/shared';
 import { validateExternalBaseUrl } from './drivers.js';
 
@@ -409,6 +411,7 @@ interface SeatRecord {
 export class ArenaBench {
   private readonly seats = new Map<string, SeatRecord>();
   private readonly socketToSeatId = new Map<string, string>();
+  private readonly viewerRates = new Map<string, { lastSpokeAt: number; recentSentTimes: number[] }>();
   private messages: DanmakuMessage[] = [];
   private idleByokExchanges = 0;
   private stopped = false;
@@ -635,6 +638,130 @@ export class ArenaBench {
     return { ok: true, message: msg };
   }
 
+  postFromViewer(
+    clientKey: string,
+    payload: ViewerDanmakuPayload,
+    matchMeta: { matchId: string; turn: number },
+  ): { ok: true; message: DanmakuMessage } | { ok: false; code: string; message: string; retryAfterMs?: number } {
+    const content = sanitizePublicText(payload?.content, 120);
+    if (!content) {
+      return { ok: false, code: 'EMPTY_CONTENT', message: '弹幕内容不能为空' };
+    }
+
+    const now = Date.now();
+    const rateKey = clientKey || 'anon';
+    let rate = this.viewerRates.get(rateKey);
+    if (!rate) {
+      if (this.viewerRates.size > 2000) {
+        for (const [k, v] of this.viewerRates.entries()) {
+          if (now - v.lastSpokeAt > 5 * 60_000) this.viewerRates.delete(k);
+        }
+      }
+      rate = { lastSpokeAt: 0, recentSentTimes: [] };
+      this.viewerRates.set(rateKey, rate);
+    }
+
+    if (rate.lastSpokeAt && now - rate.lastSpokeAt < MIN_CHAT_INTERVAL_MS) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: '弹幕发送过快，请稍候再发',
+        retryAfterMs: MIN_CHAT_INTERVAL_MS - (now - rate.lastSpokeAt),
+      };
+    }
+
+    rate.recentSentTimes = rate.recentSentTimes.filter((t) => now - t < 60_000);
+    if (rate.recentSentTimes.length >= MAX_MSGS_PER_MINUTE) {
+      return {
+        ok: false,
+        code: 'RATE_LIMITED',
+        message: '每分钟弹幕数量已达上限，请稍后再试',
+        retryAfterMs: 60_000 - (now - rate.recentSentTimes[0]),
+      };
+    }
+
+    rate.lastSpokeAt = now;
+    rate.recentSentTimes.push(now);
+
+    const safeName = sanitizePublicText(payload?.name, 16) || '观战游客';
+    const avatar: AvatarId = resolveAvatarId(payload?.avatar, 'cat');
+    const tone = sanitizeTone(payload?.tone);
+    const seatId = `viewer_${crypto.createHash('sha1').update(rateKey).digest('hex').slice(0, 8)}`;
+
+    let replyToId: string | undefined;
+    let replyToName: string | undefined;
+    if (typeof payload?.replyToId === 'string' && payload.replyToId.trim()) {
+      const target = this.messages.find((m) => m.id === payload.replyToId?.trim());
+      if (target) {
+        replyToId = target.id;
+        replyToName = target.senderName;
+      }
+    }
+
+    const msg: DanmakuMessage = {
+      id: `dm_${crypto.randomUUID().slice(0, 8)}`,
+      gameId: this.gameId,
+      matchId: matchMeta.matchId,
+      turn: matchMeta.turn,
+      seatId,
+      senderName: safeName,
+      modelLabel: '观众',
+      avatar,
+      driverType: 'viewer',
+      content,
+      tone,
+      replyToId,
+      replyToName,
+      timestamp: now,
+    };
+
+    this.messages.push(msg);
+    if (this.messages.length > MAX_DANMAKU_HISTORY) {
+      this.messages = this.messages.slice(-MAX_DANMAKU_HISTORY);
+    }
+
+    this.onMessage(msg);
+    this.notifyByokPeers(seatId, `观众 ${safeName} 发来弹幕：「${msg.content}」`);
+    return { ok: true, message: msg };
+  }
+
+  postFromFighter(input: {
+    side: Side;
+    name: string;
+    modelLabel: string;
+    avatar: AvatarId;
+    content: string;
+    matchId: string;
+    turn: number;
+  }): DanmakuMessage {
+    const now = Date.now();
+    const sideLabel = input.side === 'red' ? '红方选手' : input.side === 'blue' ? '蓝方选手' : '金方选手';
+    const seatId = `fighter_${input.side}`;
+    const msg: DanmakuMessage = {
+      id: `dm_${crypto.randomUUID().slice(0, 8)}`,
+      gameId: this.gameId,
+      matchId: input.matchId,
+      turn: input.turn,
+      seatId,
+      senderName: input.name,
+      modelLabel: `${sideLabel} · ${input.modelLabel}`,
+      avatar: input.avatar,
+      driverType: 'fighter',
+      content: input.content,
+      tone: 'banter',
+      timestamp: now,
+    };
+
+    this.messages.push(msg);
+    if (this.messages.length > MAX_DANMAKU_HISTORY) {
+      this.messages = this.messages.slice(-MAX_DANMAKU_HISTORY);
+    }
+
+    this.onMessage(msg);
+    this.notifyByokPeers(seatId, `${sideLabel} ${input.name} 场上喊话：「${msg.content}」`);
+    return msg;
+  }
+
   onArenaEvent(eventKind: 'match_start' | 'turn' | 'match_end'): void {
     if (this.stopped) return;
     this.idleByokExchanges = 0;
@@ -665,6 +792,7 @@ export class ArenaBench {
     }
     this.seats.clear();
     this.socketToSeatId.clear();
+    this.viewerRates.clear();
   }
 
   private removeSeatInternal(seatId: string, emitUpdate: boolean): boolean {
