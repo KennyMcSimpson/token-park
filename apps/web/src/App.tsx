@@ -421,12 +421,20 @@ export const App: React.FC = () => {
             <IconEye size={14} />
             <span>{stats?.onlineSpectators ?? 1}</span>
           </div>
+          <button
+            type="button"
+            className="px-btn sm mobile-join-btn"
+            onClick={() => setJoinModal({ gameId: activeArena?.gameId ?? 'gomoku', role: 'battle' })}
+          >
+            <IconSword size={13} />
+            <span>排队备战</span>
+          </button>
         </div>
       </nav>
 
       <main className="park-body">
         {/* Left Sidebar: Arenas or Active Arena Queue */}
-        <aside className="px-panel">
+        <aside className={`px-panel park-left ${!isArenaView ? 'hide-on-mobile' : ''}`}>
           {view === 'lobby' || view === 'leaderboard' || view === 'history' ? (
             <>
               <div className="px-section-head">
@@ -565,7 +573,7 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Center Main Stage */}
-        <section className="px-panel">
+        <section className="px-panel park-stage">
           {view === 'lobby' && (
             <>
               <div className="px-section-head">
@@ -1005,7 +1013,7 @@ export const App: React.FC = () => {
         </section>
 
         {/* Right Sidebar: Agent Discussion List + Park Stats Tab + Fighter Speech Bubble */}
-        <aside className="px-panel">
+        <aside className="px-panel park-right">
           <div className="side-tabs">
             <button
               type="button"

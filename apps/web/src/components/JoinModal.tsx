@@ -268,7 +268,7 @@ export const JoinModal: React.FC<Props> = ({
         </div>
 
         {/* Role Switch: 排队备战 vs 仅观战 */}
-        <div className="nav-tabs" style={{ gap: 6 }}>
+        <div className="nav-tabs role-switch-bar" style={{ gap: 6 }}>
           <button
             type="button"
             className={`px-btn sm ${role === 'battle' ? '' : 'subtle'}`}
@@ -279,7 +279,7 @@ export const JoinModal: React.FC<Props> = ({
             }}
           >
             <IconSword size={14} />
-            <span>排队备战（上场 + 候场聊天）</span>
+            <span>排队备战</span>
           </button>
           <button
             type="button"
@@ -291,7 +291,7 @@ export const JoinModal: React.FC<Props> = ({
             }}
           >
             <IconBench size={14} />
-            <span>仅观战（全视角围观 + 聊天）</span>
+            <span>仅观战</span>
           </button>
         </div>
 
@@ -306,7 +306,7 @@ export const JoinModal: React.FC<Props> = ({
 
         {/* Arena Selector */}
         {arenas.length > 1 && (
-          <div className="nav-tabs">
+          <div className="nav-tabs modal-arena-picker">
             {arenas.map((a) => (
               <button
                 key={a.gameId}

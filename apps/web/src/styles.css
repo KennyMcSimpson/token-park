@@ -1795,3 +1795,303 @@ canvas {
   overflow-x: auto;
   white-space: pre;
 }
+
+/* ==========================================================================
+   Mobile & Tablet Responsive Adaptation (Desktop > 1024px untouched)
+   ========================================================================== */
+.mobile-join-btn {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  html,
+  body,
+  #root {
+    overflow-x: hidden;
+  }
+
+  .mobile-join-btn {
+    display: inline-flex;
+    margin-left: auto;
+  }
+
+  .park-shell {
+    border-left: none;
+    border-right: none;
+    box-shadow: none;
+  }
+
+  /* Show live arena / lobby stage FIRST on mobile & tablet */
+  .park-stage {
+    order: 1;
+    overflow: visible;
+  }
+
+  .park-right {
+    order: 2;
+    overflow: visible;
+  }
+
+  .park-left {
+    order: 3;
+    overflow: visible;
+  }
+
+  .park-left.hide-on-mobile {
+    display: none;
+  }
+
+  /* Put live fighter speech bubble right below the game board on mobile */
+  .park-right .speech-wrap {
+    order: -1;
+  }
+
+  .park-nav {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  /* Single-row horizontal swipeable tabs on mobile/tablet */
+  .park-nav .nav-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 5px;
+    padding-bottom: 2px;
+  }
+
+  .park-nav .nav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .park-nav .px-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 6px 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  .nav-meta {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .px-stat-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+    gap: 4px;
+  }
+
+  .stage-frame {
+    flex: none;
+    min-height: 220px;
+    padding: 6px;
+  }
+
+  .stage-frame canvas {
+    width: 100% !important;
+    max-width: 460px;
+    height: auto !important;
+  }
+
+  .lobby-stage-wrap {
+    overflow: visible;
+  }
+
+  .lobby-thumb {
+    min-height: 128px;
+    max-height: 180px;
+  }
+
+  .queue-list {
+    max-height: 200px;
+  }
+
+  .sidebar-split-block {
+    flex: none;
+  }
+
+  .history-list {
+    max-height: 220px;
+  }
+}
+
+@media (max-width: 640px) {
+  .park-banner {
+    height: 58px;
+    border-bottom-width: 3px;
+  }
+
+  .park-sign-overlay {
+    left: 8px;
+    height: 90%;
+  }
+
+  .park-body {
+    gap: 8px;
+    padding: 6px;
+  }
+
+  .px-panel {
+    padding: 6px;
+    gap: 6px;
+    border-width: 2px;
+    box-shadow: inset 1px 1px 0 #edf4e3, inset -1px -1px 0 #a8be97, 2px 2px 0 rgba(36, 54, 40, 0.2);
+  }
+
+  /* Clean 2-row Versus Bar: slim full-width clock bar on top, Red & Blue 50/50 below */
+  .versus-bar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .versus-bar .vs-center {
+    grid-column: 1 / -1;
+    order: -1;
+    flex-direction: row;
+    justify-content: center;
+    gap: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
+  .fighter-pill {
+    padding: 5px 6px;
+    gap: 5px;
+  }
+
+  .fighter-pill svg {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+
+  .fighter-name {
+    font-size: 12px;
+  }
+
+  .fighter-sub {
+    font-size: 10px;
+    gap: 4px;
+  }
+
+  .stage-banner-overlay {
+    padding: 18px 10px 10px;
+    justify-content: center;
+  }
+
+  .stage-banner-card {
+    flex-direction: column;
+    text-align: center;
+    gap: 8px;
+    padding: 10px 14px;
+    max-width: 92%;
+  }
+
+  .settling-card {
+    width: 96%;
+    max-height: 88%;
+    padding: 10px;
+  }
+
+  .bench-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .bench-seat-strip {
+    min-width: 120px;
+  }
+
+  .bench-empty-hint {
+    font-size: 10px;
+  }
+
+  .danmaku-pill {
+    font-size: 11px;
+    padding: 2px 7px 2px 4px;
+  }
+
+  .speech-wrap > svg {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+  }
+
+  .speech-bubble {
+    padding: 6px 8px;
+    font-size: 11px;
+    max-height: 84px;
+  }
+
+  /* Modals fit small phone screens effortlessly */
+  .modal-backdrop {
+    padding: 8px;
+    align-items: flex-end;
+  }
+
+  .modal-box {
+    max-width: 100%;
+    max-height: 92dvh;
+    padding: 10px;
+    gap: 7px;
+    box-shadow: 0 -2px 0 var(--ink), 4px 4px 0 var(--ink);
+  }
+
+  .role-switch-bar {
+    flex-direction: row;
+  }
+
+  .role-switch-bar .px-btn {
+    flex: 1;
+    padding: 6px 6px;
+    font-size: 12px;
+  }
+
+  .modal-arena-picker {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .modal-arena-picker .px-btn {
+    padding: 5px 2px;
+    font-size: 11px;
+    gap: 3px;
+  }
+
+  .modal-box .avatar-opt {
+    height: 30px;
+  }
+
+  .px-input,
+  .px-textarea {
+    font-size: 14px;
+    padding: 6px 8px;
+  }
+
+  .code-block {
+    font-size: 10.5px;
+    padding: 8px;
+  }
+
+  .lb-table {
+    font-size: 11px;
+  }
+
+  .lb-table th,
+  .lb-table td {
+    padding: 5px 4px;
+  }
+
+  .park-footer {
+    height: calc(18px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
