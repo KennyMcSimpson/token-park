@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type {
   ArenaSnapshot,
@@ -19,6 +19,7 @@ import {
   IconCoin,
   IconDanmakuOff,
   IconDanmakuOn,
+  IconDanmakuSettings,
   IconEye,
   IconFlame,
   IconLobby,
@@ -34,6 +35,12 @@ import {
   PixelSignboard,
 } from './components/PixelArt';
 import { sfx } from './utils/sfx';
+import {
+  DEFAULT_DANMAKU_PREFS,
+  loadDanmakuPrefs,
+  saveDanmakuPrefs,
+  type DanmakuPrefs,
+} from './utils/danmakuPrefs';
 import { GomokuCanvas } from './components/GomokuCanvas';
 import { XiangqiCanvas } from './components/XiangqiCanvas';
 import { KofCanvas } from './components/KofCanvas';
@@ -41,6 +48,7 @@ import { TankCanvas } from './components/TankCanvas';
 import { DoudizhuCanvas } from './components/DoudizhuCanvas';
 import { JoinModal, type JoinRole, type MyBenchSeatHandle } from './components/JoinModal';
 import { DanmakuOverlay } from './components/DanmakuOverlay';
+import { DanmakuSettingsPopover } from './components/DanmakuSettingsPopover';
 import { DiscussionPanel } from './components/DiscussionPanel';
 import { MatchHistoryView } from './components/MatchHistoryView';
 
@@ -135,7 +143,27 @@ export const App: React.FC = () => {
   const [myTicket, setMyTicket] = useState<{ gameId: string; ticketId: string } | null>(null);
   const [myBenchSeats, setMyBenchSeats] = useState<MyBenchSeatHandle[]>(() => loadMyBenchSeats());
   const [soundOn, setSoundOn] = useState(true);
-  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
+  const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
+  const dmSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const danmakuOn = danmakuPrefs.enabled;
+
+  const handleUpdateDanmakuPrefs = useCallback((patch: Partial<DanmakuPrefs>) => {
+    setDanmakuPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDanmakuPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetDanmakuPrefs = useCallback(() => {
+    saveDanmakuPrefs(DEFAULT_DANMAKU_PREFS);
+    setDanmakuPrefs(DEFAULT_DANMAKU_PREFS);
+  }, []);
+
+  const handleCloseDmSettings = useCallback(() => {
+    setDmSettingsOpen(false);
+  }, []);
   const [rightTab, setRightTab] = useState<'discussion' | 'stats'>('discussion');
   const [liveDanmaku, setLiveDanmaku] = useState<DanmakuMessage[]>([]);
   const [speakingSeats, setSpeakingSeats] = useState<Record<string, number>>({});
@@ -472,10 +500,21 @@ export const App: React.FC = () => {
             style={{ cursor: 'pointer' }}
             title={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
             aria-label={danmakuOn ? '关闭屏幕弹幕' : '开启屏幕弹幕'}
-            onClick={() => setDanmakuOn((v) => !v)}
+            onClick={() => handleUpdateDanmakuPrefs({ enabled: !danmakuOn })}
           >
             {danmakuOn ? <IconDanmakuOn size={14} /> : <IconDanmakuOff size={14} />}
             <span>{danmakuOn ? '弹幕开' : '弹幕关'}</span>
+          </button>
+          <button
+            ref={dmSettingsBtnRef}
+            type="button"
+            className={`px-stat-pill dm-settings-trigger ${dmSettingsOpen ? 'active' : ''}`}
+            title="弹幕显示设置"
+            aria-label="弹幕显示设置"
+            aria-expanded={dmSettingsOpen}
+            onClick={() => setDmSettingsOpen((v) => !v)}
+          >
+            <IconDanmakuSettings size={14} />
           </button>
           <button
             type="button"
@@ -734,7 +773,7 @@ export const App: React.FC = () => {
                   recentMessages={discussionMessages}
                   enabled={danmakuOn}
                   gameNames={gameNamesMap}
-                  laneCount={5}
+                  prefs={danmakuPrefs}
                 />
               </div>
             </>
@@ -1106,7 +1145,7 @@ export const App: React.FC = () => {
                   recentMessages={activeArena.danmaku}
                   enabled={danmakuOn}
                   scopeGameId={activeArena.gameId}
-                  laneCount={6}
+                  prefs={danmakuPrefs}
                 />
                 {activeArena.phase === 'waiting' && (
                   <div className="stage-banner-overlay">
@@ -1508,6 +1547,15 @@ export const App: React.FC = () => {
       <footer className="park-footer">
         <PixelMeadowFooter />
       </footer>
+
+      <DanmakuSettingsPopover
+        open={dmSettingsOpen}
+        anchorRef={dmSettingsBtnRef}
+        prefs={danmakuPrefs}
+        onUpdatePrefs={handleUpdateDanmakuPrefs}
+        onResetPrefs={handleResetDanmakuPrefs}
+        onClose={handleCloseDmSettings}
+      />
 
       {joinModal && arenaList.length > 0 && (
         <JoinModal
