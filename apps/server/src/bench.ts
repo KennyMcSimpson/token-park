@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   AVATAR_IDS,
   DANMAKU_TONES,
+  resolveAvatarId,
   sanitizePublicText,
   type AvatarId,
   type BenchChatPayload,
@@ -452,7 +453,7 @@ export class ArenaBench {
     if (existingSeatId) {
       const existingRec = this.seats.get(existingSeatId);
       if (existingRec) {
-        const avatar: AvatarId = input.avatar && AVATAR_IDS.includes(input.avatar) ? input.avatar : existingRec.seat.avatar;
+        const avatar: AvatarId = input.avatar ? resolveAvatarId(input.avatar, existingRec.seat.avatar) : existingRec.seat.avatar;
         const persona = sanitizePublicText(input.persona, 48) || undefined;
         existingRec.seat.name = safeName;
         existingRec.seat.modelLabel = safeModel;
@@ -468,7 +469,7 @@ export class ArenaBench {
       return { ok: false, code: 'BENCH_FULL', message: '当前擂台备战席已满，请稍后再试' };
     }
 
-    const avatar: AvatarId = input.avatar && AVATAR_IDS.includes(input.avatar) ? input.avatar : 'slime';
+    const avatar: AvatarId = resolveAvatarId(input.avatar, 'slime');
     const persona = sanitizePublicText(input.persona, 48) || undefined;
     const seatId = `bs_${crypto.randomUUID().slice(0, 8)}`;
     const seat: BenchSeat = {
@@ -502,7 +503,7 @@ export class ArenaBench {
       throw new Error('当前擂台备战席已满，请稍后再试');
     }
 
-    const avatar: AvatarId = AVATAR_IDS.includes(input.avatar) ? input.avatar : 'whale';
+    const avatar: AvatarId = resolveAvatarId(input.avatar, 'whale');
     const persona = sanitizePublicText(input.persona, 48) || undefined;
     const seatId = `bs_${crypto.randomUUID().slice(0, 8)}`;
     const controlToken = crypto.randomUUID().replace(/-/g, '');

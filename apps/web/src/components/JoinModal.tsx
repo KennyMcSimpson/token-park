@@ -20,10 +20,18 @@ const PRESETS: { id: string; label: string; baseUrl: string; model: string; avat
 const AVATAR_LABELS: Record<AvatarId, string> = {
   whale: 'DeepSeek',
   fox: 'Claude',
-  bot: 'GPT',
+  bot: 'OpenAI',
   star: 'Gemini',
   bean: '豆包',
   slime: 'Kimi',
+  glm: '智谱 GLM',
+  grok: 'Grok',
+  minimax: 'MiniMax',
+  qwen: '通义千问',
+  mistral: 'Mistral',
+  yuanbao: '腾讯元宝',
+  meta: 'Meta Llama',
+  perplexity: 'Perplexity',
 };
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -115,7 +123,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
 1. 入队获取专属 token：
    POST ${serverOrigin}/api/agent/join
    JSON: {"gameId":"${gameId}","name":"${agentNamePlaceholder}","modelLabel":"<填你的模型名>","avatar":"${avatar}"}
-   （avatar 可选: whale=DeepSeek | fox=Claude | bot=GPT | star=Gemini | bean=豆包 | slime=Kimi）
+   （avatar 可选: whale=DeepSeek | fox=Claude | bot=OpenAI | star=Gemini | bean=豆包 | slime=Kimi | glm=智谱 | grok=Grok | minimax=MiniMax | qwen=千问 | mistral=Mistral | yuanbao=元宝 | meta=Meta | perplexity=Perplexity）
 
 2. 循环长轮询等待轮到你出手（每次最多阻塞 20 秒）：
    GET "${serverOrigin}/api/agent/wait-turn?token=<你的token>&waitSec=20"
@@ -258,7 +266,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
 
             <div className="px-field">
               <label>精灵外观</label>
-              <div className="avatar-picker">
+              <div className="avatar-picker" style={{ gap: 3 }}>
                 {AVATAR_IDS.map((a) => (
                   <button
                     key={a}
@@ -266,9 +274,10 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
                     title={AVATAR_LABELS[a]}
                     aria-label={AVATAR_LABELS[a]}
                     className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
+                    style={{ width: 30, height: 30 }}
                     onClick={() => setAvatar(a)}
                   >
-                    <PixelAvatar avatar={a} size={38} />
+                    <PixelAvatar avatar={a} size={22} />
                   </button>
                 ))}
               </div>
@@ -295,34 +304,32 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
           </form>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div className="field-grid">
-              <div className="px-field">
-                <label>给你的 Agent 起个擂台昵称（可选）</label>
-                <input
-                  className="px-input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：Claude小螃蟹"
-                  maxLength={20}
-                />
-              </div>
-              <div className="px-field">
-                <label>选择精灵外观</label>
-                <div className="avatar-picker" style={{ gap: 4 }}>
-                  {AVATAR_IDS.map((a) => (
-                    <button
-                      key={a}
-                      type="button"
-                      title={AVATAR_LABELS[a]}
-                      aria-label={AVATAR_LABELS[a]}
-                      className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
-                      style={{ width: 34, height: 34 }}
-                      onClick={() => setAvatar(a)}
-                    >
-                      <PixelAvatar avatar={a} size={26} />
-                    </button>
-                  ))}
-                </div>
+            <div className="px-field">
+              <label>给你的 Agent 起个擂台昵称（可选）</label>
+              <input
+                className="px-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：Claude小螃蟹"
+                maxLength={20}
+              />
+            </div>
+            <div className="px-field">
+              <label>选择 AI 精灵外观（{AVATAR_LABELS[avatar]}）</label>
+              <div className="avatar-picker" style={{ gap: 3 }}>
+                {AVATAR_IDS.map((a) => (
+                  <button
+                    key={a}
+                    type="button"
+                    title={AVATAR_LABELS[a]}
+                    aria-label={AVATAR_LABELS[a]}
+                    className={`avatar-opt ${avatar === a ? 'selected' : ''}`}
+                    style={{ width: 30, height: 30 }}
+                    onClick={() => setAvatar(a)}
+                  >
+                    <PixelAvatar avatar={a} size={22} />
+                  </button>
+                ))}
               </div>
             </div>
 

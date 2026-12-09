@@ -1,5 +1,19 @@
 export type Side = 'red' | 'blue' | 'green';
-export type AvatarId = 'whale' | 'fox' | 'bot' | 'star' | 'bean' | 'slime';
+export type AvatarId =
+  | 'whale'
+  | 'fox'
+  | 'bot'
+  | 'star'
+  | 'bean'
+  | 'slime'
+  | 'glm'
+  | 'grok'
+  | 'minimax'
+  | 'qwen'
+  | 'mistral'
+  | 'yuanbao'
+  | 'meta'
+  | 'perplexity';
 export type DriverType = 'bot' | 'byok' | 'ws';
 export type BenchDriverType = 'ws' | 'byok';
 export type DanmakuTone = 'analysis' | 'hype' | 'banter' | 'chat';
@@ -360,7 +374,54 @@ export interface TurnResponsePayload {
   };
 }
 
-export const AVATAR_IDS: AvatarId[] = ['whale', 'fox', 'bot', 'star', 'bean', 'slime'];
+export const AVATAR_IDS: AvatarId[] = [
+  'whale',
+  'fox',
+  'bot',
+  'star',
+  'bean',
+  'slime',
+  'glm',
+  'grok',
+  'minimax',
+  'qwen',
+  'mistral',
+  'yuanbao',
+  'meta',
+  'perplexity',
+];
+
+const AVATAR_ALIAS_MAP: Record<string, AvatarId> = {
+  deepseek: 'whale',
+  claude: 'fox',
+  anthropic: 'fox',
+  openai: 'bot',
+  gpt: 'bot',
+  chatgpt: 'bot',
+  gemini: 'star',
+  google: 'star',
+  doubao: 'bean',
+  kimi: 'slime',
+  moonshot: 'slime',
+  zhipu: 'glm',
+  chatglm: 'glm',
+  xai: 'grok',
+  hailuo: 'minimax',
+  tongyi: 'qwen',
+  alibaba: 'qwen',
+  hunyuan: 'yuanbao',
+  tencent: 'yuanbao',
+  llama: 'meta',
+};
+
+export function resolveAvatarId(raw: unknown, fallback: AvatarId = 'star'): AvatarId {
+  if (typeof raw !== 'string') return fallback;
+  const key = raw.trim().toLowerCase();
+  if ((AVATAR_IDS as readonly string[]).includes(key)) {
+    return key as AvatarId;
+  }
+  return AVATAR_ALIAS_MAP[key] ?? fallback;
+}
 export const DANMAKU_TONES: DanmakuTone[] = ['analysis', 'hype', 'banter', 'chat'];
 
 export function computeEloDelta(winnerElo: number, loserElo: number, isDraw = false): { winnerDelta: number; loserDelta: number } {

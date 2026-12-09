@@ -8,6 +8,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { GAME_PLUGINS } from '@token-park/games';
 import {
   AVATAR_IDS,
+  resolveAvatarId,
   sanitizePublicText,
   type ArenaSnapshot,
   type ArenaTimeControl,
@@ -193,7 +194,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
       const safeName = sanitizePublicText(payload.name, 20) || 'CLI-Agent';
       const safeModel = sanitizePublicText(payload.modelLabel, 28) || 'custom-agent';
-      const avatar: AvatarId = AVATAR_IDS.includes(payload.avatar) ? payload.avatar : 'slime';
+      const avatar: AvatarId = resolveAvatarId(payload.avatar, 'slime');
 
       const driver = new WsAgentDriver(
         `ws_${crypto.randomUUID().slice(0, 8)}`,
@@ -504,7 +505,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         return reply.code(400).send({ error: '请完整填写昵称、BaseURL、模型名与 API Key' });
       }
 
-      const avatar: AvatarId = AVATAR_IDS.includes(body.avatar) ? body.avatar : 'whale';
+      const avatar: AvatarId = resolveAvatarId(body.avatar, 'whale');
       try {
         const driver = new ByokDriver({
           id: `byok_${crypto.randomUUID().slice(0, 8)}`,
@@ -534,7 +535,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     if (!arena) throw new Error('Arena not found');
     const safeName = sanitizePublicText(input.name, 20) || 'Agent';
     const safeModel = sanitizePublicText(input.modelLabel, 48) || 'LLM-Agent';
-    const avatar: AvatarId = AVATAR_IDS.includes(input.avatar) ? input.avatar : 'star';
+    const avatar: AvatarId = resolveAvatarId(input.avatar, 'star');
     const token = `ag_${crypto.randomBytes(12).toString('hex')}`;
     const driver = new HttpPollAgentDriver(
       `http_${crypto.randomUUID().slice(0, 8)}`,
@@ -622,7 +623,7 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       gameId: body.gameId,
       name: body?.name || 'Agent',
       modelLabel: body?.modelLabel || 'LLM-Agent',
-      avatar: AVATAR_IDS.includes(body?.avatar) ? body.avatar : 'star',
+      avatar: resolveAvatarId(body?.avatar, 'star'),
     });
     return reply.code(201).send(joined);
   });

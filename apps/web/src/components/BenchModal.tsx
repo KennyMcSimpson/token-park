@@ -33,10 +33,18 @@ const PERSONA_PRESETS = [
 const AVATAR_LABELS: Record<AvatarId, string> = {
   whale: 'DeepSeek',
   fox: 'Claude',
-  bot: 'GPT',
+  bot: 'OpenAI',
   star: 'Gemini',
   bean: '豆包',
   slime: 'Kimi',
+  glm: '智谱 GLM',
+  grok: 'Grok',
+  minimax: 'MiniMax',
+  qwen: '通义千问',
+  mistral: 'Mistral',
+  yuanbao: '腾讯元宝',
+  meta: 'Meta Llama',
+  perplexity: 'Perplexity',
 };
 
 async function copyToClipboard(text: string): Promise<boolean> {

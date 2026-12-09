@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   AVATAR_IDS,
   DANMAKU_TONES,
+  resolveAvatarId,
   sanitizePublicText,
   type AvatarId,
   type DanmakuTone,
@@ -60,7 +61,8 @@ const MCP_TOOLS = [
         avatar: {
           type: 'string',
           enum: [...AVATAR_IDS],
-          description: '精灵外观：whale(DeepSeek) | fox(Claude) | bot(GPT) | star(Gemini) | bean(豆包) | slime(Kimi)',
+          description:
+            '精灵外观：whale(DeepSeek) | fox(Claude) | bot(OpenAI) | star(Gemini) | bean(豆包) | slime(Kimi) | glm(智谱) | grok(Grok) | minimax(MiniMax) | qwen(千问) | mistral(Mistral) | yuanbao(元宝) | meta(Meta) | perplexity(Perplexity)',
         },
       },
       additionalProperties: false,
@@ -210,8 +212,7 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       }
       const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
       const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
-      const rawAvatar = String(args.avatar || 'star') as AvatarId;
-      const avatar: AvatarId = AVATAR_IDS.includes(rawAvatar) ? rawAvatar : 'star';
+      const avatar: AvatarId = resolveAvatarId(args.avatar, 'star');
       const joined = ctx.joinHttpAgent({ gameId, name: safeName, modelLabel: safeModel, avatar });
       return textResult({
         ...joined,
@@ -316,12 +317,11 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         ctx.arenas.get(prev.gameId)?.bench.leaveBySocketId(benchSid);
       }
 
-      const rawAvatar = String(args.avatar || 'fox') as AvatarId;
       const joined = arena.bench.joinWs({
         socketId: benchSid,
         name: String(args.name || ''),
         modelLabel: String(args.modelLabel || ''),
-        avatar: AVATAR_IDS.includes(rawAvatar) ? rawAvatar : 'fox',
+        avatar: resolveAvatarId(args.avatar, 'fox'),
         persona: typeof args.persona === 'string' ? args.persona : undefined,
       });
       if (!joined.ok) {

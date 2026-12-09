@@ -185,21 +185,17 @@ const AVATAR_ARIA: Record<AvatarId, string> = {
   star: 'Gemini',
   bean: 'Doubao',
   slime: 'Kimi',
+  glm: 'Zhipu GLM',
+  grok: 'Grok',
+  minimax: 'MiniMax',
+  qwen: 'Qwen',
+  mistral: 'Mistral',
+  yuanbao: 'Yuanbao',
+  meta: 'Meta Llama',
+  perplexity: 'Perplexity',
 };
 
 export const PixelAvatar: React.FC<{ avatar: AvatarId; size?: number }> = ({ avatar, size = 32 }) => {
-  if (avatar === 'whale' || avatar === 'fox' || avatar === 'bot' || avatar === 'bean') {
-    const sprite = HD_PIXEL_AVATARS[avatar];
-    return (
-      <svg width={size} height={size} viewBox="0 0 32 32" aria-label={AVATAR_ARIA[avatar]}>
-        <rect x="0" y="0" width="32" height="32" fill={sprite.bg} />
-        {sprite.rects.map(([x, y, w, c], idx) => (
-          <rect key={idx} x={x} y={y} width={w} height={1} fill={sprite.palette[c]} />
-        ))}
-      </svg>
-    );
-  }
-
   if (avatar === 'star') {
     // Gemini: high-precision 32x32 4-point blue-violet diamond star
     return (
@@ -232,23 +228,13 @@ export const PixelAvatar: React.FC<{ avatar: AvatarId; size?: number }> = ({ ava
     );
   }
 
-  // Kimi: high-precision 32x32 deep-space crescent moon & cyan star
+  const sprite = HD_PIXEL_AVATARS[avatar as keyof typeof HD_PIXEL_AVATARS] ?? HD_PIXEL_AVATARS.slime;
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-label="Kimi">
-      <rect x="0" y="0" width="32" height="32" fill="#13192e" />
-      <rect x="10" y="6" width="9" height="2" fill="#f5f8ff" />
-      <rect x="8" y="8" width="5" height="2" fill="#f5f8ff" />
-      <rect x="6" y="10" width="5" height="12" fill="#f5f8ff" />
-      <rect x="8" y="22" width="5" height="2" fill="#f5f8ff" />
-      <rect x="10" y="24" width="9" height="2" fill="#f5f8ff" />
-      <rect x="18" y="7" width="4" height="2" fill="#c7d8ff" />
-      <rect x="18" y="23" width="4" height="2" fill="#c7d8ff" />
-      <rect x="21" y="12" width="2" height="8" fill="#38bdf8" />
-      <rect x="18" y="15" width="8" height="2" fill="#38bdf8" />
-      <rect x="20" y="14" width="4" height="4" fill="#bae6fd" />
-      <rect x="21" y="15" width="2" height="2" fill="#ffffff" />
-      <rect x="5" y="5" width="2" height="2" fill="#7dd3fc" />
-      <rect x="25" y="25" width="2" height="2" fill="#7dd3fc" />
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-label={AVATAR_ARIA[avatar] ?? 'AI'}>
+      <rect x="0" y="0" width="32" height="32" fill={sprite.bg} />
+      {sprite.rects.map(([x, y, w, c], idx) => (
+        <rect key={idx} x={x} y={y} width={w} height={1} fill={sprite.palette[c]} />
+      ))}
     </svg>
   );
 };
