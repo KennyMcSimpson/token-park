@@ -19,7 +19,7 @@ import type {
   QueueEntry,
   Side,
 } from '@token-park/shared';
-import { WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
+import { HttpPollAgentDriver, WsAgentDriver, type AgentDriver, type DriverTurnResult } from './drivers.js';
 import type { ParkDatabase } from './db.js';
 import { ArenaBench, buildSpectatorBoardSummary } from './bench.js';
 
@@ -566,7 +566,7 @@ export class ArenaRoom {
         prompt: this.buildPostMatchPrompt(reqBase),
       };
 
-      if (driver instanceof WsAgentDriver) {
+      if (driver instanceof WsAgentDriver || driver instanceof HttpPollAgentDriver) {
         this.callbacks.onRegisterPendingPostMatch?.({
           socketId: driver.socketId,
           matchId,
@@ -583,7 +583,7 @@ export class ArenaRoom {
       const result = await driver.requestPostMatchReview(req);
       if (!this.running || !result) return;
 
-      if (driver instanceof WsAgentDriver) {
+      if (driver instanceof WsAgentDriver || driver instanceof HttpPollAgentDriver) {
         this.callbacks.onConsumePendingPostMatch?.(driver.socketId, matchId);
       }
 
@@ -674,7 +674,7 @@ export class ArenaRoom {
 
       for (const s of activeSides) {
         const drv = this.drivers[s];
-        if (drv instanceof WsAgentDriver) {
+        if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
           const oppNames = activeSides
             .filter((o) => o !== s)
             .map((o) => this.slots[o]?.name ?? o)
@@ -885,7 +885,7 @@ export class ArenaRoom {
 
       for (const s of activeSides) {
         const drv = this.drivers[s];
-        if (drv instanceof WsAgentDriver) {
+        if (drv instanceof WsAgentDriver || drv instanceof HttpPollAgentDriver) {
           drv.notifyMatchEnd(this.winner, winReasonText);
         }
       }

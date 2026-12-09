@@ -617,3 +617,268 @@ export class WsAgentDriver implements AgentDriver {
     }
   }
 }
+
+export type HttpPollEvent =
+  | { status: 'turn'; req: Omit<TurnRequestPayload, 'state'> & { state?: unknown } }
+  | { status: 'post_match'; req: PostMatchRequestPayload }
+  | { status: 'match_end'; winner: string; reason: string; matchId: string }
+  | { status: 'waiting'; matchId: string | null; side: Side | null; opponent: string | null }
+  | { status: 'disposed' };
+
+export class HttpPollAgentDriver implements AgentDriver {
+  readonly isBot = false;
+  readonly driverType: DriverType = 'ws';
+  private alive = true;
+  private lastSeenAt = Date.now();
+  private currentMatchId: string | null = null;
+  private currentSide: Side | null = null;
+  private currentOpponent: string | null = null;
+
+  private pendingTurnReq: TurnRequestPayload | null = null;
+  private pendingTurnResolve: ((res: DriverTurnResult) => void) | null = null;
+  private pendingTurnStart = 0;
+
+  private pendingPostMatchReq: PostMatchRequestPayload | null = null;
+  private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
+
+  private queuedMatchEnd: { winner: string; reason: string; matchId: string } | null = null;
+  private pollWaiters: Array<() => void> = [];
+
+  constructor(
+    public readonly id: string,
+    public readonly token: string,
+    public readonly name: string,
+    public readonly modelLabel: string,
+    public readonly avatar: AvatarId,
+    public readonly gameId: string,
+    private readonly idleTtlMs = 180_000,
+  ) {}
+
+  get socketId(): string {
+    return this.token;
+  }
+
+  touch(): void {
+    this.lastSeenAt = Date.now();
+  }
+
+  isConnected(): boolean {
+    if (!this.alive) return false;
+    return Date.now() - this.lastSeenAt <= this.idleTtlMs;
+  }
+
+  private wakeWaiters(): void {
+    if (this.pollWaiters.length === 0) return;
+    const list = this.pollWaiters.splice(0);
+    for (const fn of list) fn();
+  }
+
+  notifyMatchStart(matchId: string, side: Side, opponent: string): void {
+    this.currentMatchId = matchId;
+    this.currentSide = side;
+    this.currentOpponent = opponent;
+    this.queuedMatchEnd = null;
+  }
+
+  notifyMatchEnd(winner: string, reason: string): void {
+    this.queuedMatchEnd = {
+      winner,
+      reason,
+      matchId: this.currentMatchId ?? '',
+    };
+    this.wakeWaiters();
+  }
+
+  private nextReadyEvent(includeState: boolean): HttpPollEvent | null {
+    if (!this.alive) return { status: 'disposed' };
+    if (this.pendingTurnReq) {
+      const { state, ...rest } = this.pendingTurnReq;
+      return {
+        status: 'turn',
+        req: includeState ? { ...rest, state } : rest,
+      };
+    }
+    if (this.pendingPostMatchReq) {
+      return { status: 'post_match', req: this.pendingPostMatchReq };
+    }
+    if (this.queuedMatchEnd) {
+      const evt = this.queuedMatchEnd;
+      this.queuedMatchEnd = null;
+      return { status: 'match_end', ...evt };
+    }
+    return null;
+  }
+
+  async waitForEvent(waitMs: number, includeState = false): Promise<HttpPollEvent> {
+    this.touch();
+    const immediate = this.nextReadyEvent(includeState);
+    if (immediate) return immediate;
+
+    const clamped = Math.max(500, Math.min(25_000, waitMs));
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const onWake = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const idx = this.pollWaiters.indexOf(onWake);
+        if (idx !== -1) this.pollWaiters.splice(idx, 1);
+        onWake();
+      }, clamped);
+      this.pollWaiters.push(onWake);
+    });
+
+    this.touch();
+    return (
+      this.nextReadyEvent(includeState) ?? {
+        status: 'waiting',
+        matchId: this.currentMatchId,
+        side: this.currentSide,
+        opponent: this.currentOpponent,
+      }
+    );
+  }
+
+  handleResponse(payload: TurnResponsePayload): boolean {
+    this.touch();
+    if (!this.pendingTurnResolve || !this.pendingTurnReq) return false;
+    if (payload.matchId && payload.matchId !== this.pendingTurnReq.matchId) return false;
+    if (typeof payload.turn === 'number' && payload.turn !== this.pendingTurnReq.turn) return false;
+
+    const resolve = this.pendingTurnResolve;
+    this.pendingTurnResolve = null;
+    this.pendingTurnReq = null;
+    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+    resolve({
+      rawAction: String(payload.action ?? ''),
+      thought: sanitizePublicText(payload.thought, 90),
+      taunt: sanitizePublicText(payload.taunt, 50),
+      tokens: tokens || 120,
+      latencyMs: Date.now() - this.pendingTurnStart,
+    });
+    return true;
+  }
+
+  async requestTurn(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    plugin: GamePlugin<any, any>,
+    state: unknown,
+    side: Side,
+    legalActions: string[],
+    matchId: string,
+    turn: number,
+    timeoutMs?: number,
+  ): Promise<DriverTurnResult> {
+    if (!this.isConnected()) {
+      return { rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' };
+    }
+
+    const effectiveTimeout = Math.max(5000, timeoutMs ?? plugin.turnTimeoutMs);
+    const req: TurnRequestPayload = {
+      matchId,
+      gameId: plugin.id,
+      side,
+      turn,
+      timeoutMs: effectiveTimeout,
+      state,
+      legalActions,
+      prompt: plugin.serializeForLLM(state, side, legalActions),
+    };
+
+    return new Promise<DriverTurnResult>((resolve) => {
+      this.pendingTurnReq = req;
+      this.pendingTurnStart = Date.now();
+
+      let settled = false;
+      const finish = (res: DriverTurnResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.pendingTurnResolve === finish) {
+          this.pendingTurnResolve = null;
+          this.pendingTurnReq = null;
+        }
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          rawAction: '',
+          thought: '',
+          taunt: '',
+          tokens: 0,
+          latencyMs: Date.now() - this.pendingTurnStart,
+          timedOut: true,
+          error: 'Timeout',
+        });
+      }, effectiveTimeout);
+
+      this.pendingTurnResolve = finish;
+      this.wakeWaiters();
+    });
+  }
+
+  handlePostMatchResponse(payload: PostMatchResponsePayload): boolean {
+    this.touch();
+    if (!this.pendingPostMatchResolve || !this.pendingPostMatchReq) return false;
+    if (payload.matchId && payload.matchId !== this.pendingPostMatchReq.matchId) return false;
+    const safeReview = sanitizePublicText(payload.review, 280);
+    const safeStatement = sanitizePublicText(payload.statement, 120);
+    if (!safeReview && !safeStatement) return false;
+
+    const resolve = this.pendingPostMatchResolve;
+    this.pendingPostMatchResolve = null;
+    this.pendingPostMatchReq = null;
+    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+    resolve({
+      review: safeReview || safeStatement,
+      statement: safeStatement || safeReview.slice(0, 120),
+      tokens,
+    });
+    return true;
+  }
+
+  async requestPostMatchReview(req: PostMatchRequestPayload): Promise<DriverPostMatchResult | null> {
+    if (!this.isConnected()) return null;
+    const effectiveTimeout = Math.max(3000, req.timeoutMs || 15_000);
+
+    return new Promise<DriverPostMatchResult | null>((resolve) => {
+      let settled = false;
+      const finish = (val: DriverPostMatchResult | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.pendingPostMatchResolve === finish) {
+          this.pendingPostMatchResolve = null;
+          this.pendingPostMatchReq = null;
+        }
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => finish(null), effectiveTimeout);
+      this.pendingPostMatchReq = req;
+      this.pendingPostMatchResolve = finish;
+      this.wakeWaiters();
+    });
+  }
+
+  dispose(): void {
+    this.alive = false;
+    if (this.pendingTurnResolve) {
+      const resolve = this.pendingTurnResolve;
+      this.pendingTurnResolve = null;
+      this.pendingTurnReq = null;
+      resolve({ rawAction: '', thought: '', taunt: '', tokens: 0, latencyMs: 0, error: 'Socket disconnected' });
+    }
+    if (this.pendingPostMatchResolve) {
+      const resolve = this.pendingPostMatchResolve;
+      this.pendingPostMatchResolve = null;
+      this.pendingPostMatchReq = null;
+      resolve(null);
+    }
+    this.wakeWaiters();
+  }
+}
