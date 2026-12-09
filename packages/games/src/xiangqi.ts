@@ -2,17 +2,19 @@ import type { BotDecision, GamePlugin, Side, StepResult } from '@token-park/shar
 
 export const XIANGQI_ROWS = 10;
 export const XIANGQI_COLS = 9;
+const BOARD_SIZE = 90;
 const FILES = 'abcdefghi';
 const NATURAL_LIMIT_PLIES = 120; // 中国象棋自然限着：60回合（120半回合）无吃子判和（将军着法不计入）
 const MAX_XIANGQI_TURNS = 300;
+const LEGAL_CACHE_MAX = 512;
+const MAX_RISK_EVALS = 12;
+const MAX_REPLY_EVALS = 12;
 
 export interface XiangqiCycleEntry {
   key: string;
   side: Side;
   move: string;
   check: boolean;
-  threatMate: boolean;
-  chased: string[]; // target descriptors like "n@2,3"
 }
 
 export interface XiangqiState {
@@ -22,12 +24,62 @@ export interface XiangqiState {
   lastMove: { from: [number, number]; to: [number, number]; piece: string; captured: string } | null;
   inCheck: Side | null;
   noCapturePlies: number;
+  cycleBaseBoard: string;
   cycleBaseKey: string;
   cycleEntries: XiangqiCycleEntry[];
   consecutiveChecks: Partial<Record<Side, number>>;
   recentMoves: string[];
   ruleWarning: string | null;
 }
+
+// Piece encoding for Int8Array(90):
+// 0 = empty; Red > 0, Blue < 0
+// 1=K, 2=A, 3=B, 4=N, 5=R, 6=C, 7=P
+const P_EMPTY = 0;
+const P_KING = 1;
+const P_ADVISOR = 2;
+const P_ELEPHANT = 3;
+const P_KNIGHT = 4;
+const P_ROOK = 5;
+const P_CANNON = 6;
+const P_PAWN = 7;
+
+const CHAR_TO_CODE: Record<string, number> = {
+  K: P_KING,
+  A: P_ADVISOR,
+  B: P_ELEPHANT,
+  N: P_KNIGHT,
+  R: P_ROOK,
+  C: P_CANNON,
+  P: P_PAWN,
+  k: -P_KING,
+  a: -P_ADVISOR,
+  b: -P_ELEPHANT,
+  n: -P_KNIGHT,
+  r: -P_ROOK,
+  c: -P_CANNON,
+  p: -P_PAWN,
+};
+
+const CODE_TO_CHAR: Record<number, string> = {
+  0: '.',
+  1: 'K',
+  2: 'A',
+  3: 'B',
+  4: 'N',
+  5: 'R',
+  6: 'C',
+  7: 'P',
+  [-1]: 'k',
+  [-2]: 'a',
+  [-3]: 'b',
+  [-4]: 'n',
+  [-5]: 'r',
+  [-6]: 'c',
+  [-7]: 'p',
+};
+
+const TYPE_VAL = [0, 10000, 200, 200, 420, 900, 450, 120];
 
 const PIECE_CN: Record<string, string> = {
   R: '车',
@@ -46,23 +98,64 @@ const PIECE_CN: Record<string, string> = {
   p: '卒',
 };
 
-const PIECE_VAL: Record<string, number> = {
-  k: 10000,
-  r: 900,
-  c: 450,
-  n: 420,
-  b: 200,
-  a: 200,
-  p: 120,
-};
+// Precomputed move code table (from * 90 + to) avoids string concatenation in hot loops
+const SQ_COORD: string[] = Array.from({ length: BOARD_SIZE }, (_, sq) => {
+  const r = (sq / 9) | 0;
+  const c = sq - r * 9;
+  return `${FILES[c]}${9 - r}`;
+});
 
-function isRed(p: string): boolean {
-  return p !== '' && p === p.toUpperCase();
+const ORTHO_DR = [-1, 1, 0, 0];
+const ORTHO_DC = [0, 0, -1, 1];
+const DIAG_DR = [-1, -1, 1, 1];
+const DIAG_DC = [-1, 1, -1, 1];
+const KNIGHT_DR = [-2, -2, 2, 2, -1, 1, -1, 1];
+const KNIGHT_DC = [-1, 1, -1, 1, -2, -2, 2, 2];
+const KNIGHT_LR = [-1, -1, 1, 1, 0, 0, 0, 0];
+const KNIGHT_LC = [0, 0, 0, 0, -1, -1, 1, 1];
+
+// Deterministic 53-bit Zobrist hash tables (split hi/lo 32-bit XOR) for O(1) incremental repetition pre-filtering
+const Z_PIECE_OFFSET = 7; // piece codes -7..+7 mapped to 0..14
+const Z_STRIDE = 15;
+const Z_HI = new Uint32Array(BOARD_SIZE * Z_STRIDE);
+const Z_LO = new Uint32Array(BOARD_SIZE * Z_STRIDE);
+let zSeed = 0x9e3779b9;
+function nextZ32(): number {
+  zSeed = (zSeed + 0x6d2b79f5) | 0;
+  let t = Math.imul(zSeed ^ (zSeed >>> 15), 1 | zSeed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return (t ^ (t >>> 14)) >>> 0;
+}
+for (let i = 0; i < BOARD_SIZE * Z_STRIDE; i++) {
+  Z_HI[i] = nextZ32() & 0x1fffff; // 21 bits hi + 32 bits lo = exact 53-bit JS safe integer!
+  Z_LO[i] = nextZ32();
+}
+const Z_SIDE_HI = nextZ32() & 0x1fffff;
+const Z_SIDE_LO = nextZ32();
+
+function computeBoardHash(b: Int8Array, sideNum: 1 | -1): [number, number] {
+  let hi = sideNum === 1 ? 0 : Z_SIDE_HI;
+  let lo = sideNum === 1 ? 0 : Z_SIDE_LO;
+  for (let sq = 0; sq < BOARD_SIZE; sq++) {
+    const p = b[sq];
+    if (p !== P_EMPTY) {
+      const idx = sq * Z_STRIDE + (p + Z_PIECE_OFFSET);
+      hi ^= Z_HI[idx];
+      lo ^= Z_LO[idx];
+    }
+  }
+  return [hi >>> 0, lo >>> 0];
 }
 
-function pieceSide(p: string): Side | null {
-  if (!p) return null;
-  return isRed(p) ? 'red' : 'blue';
+function packHash(hi: number, lo: number): number {
+  return (hi >>> 0) * 4294967296 + (lo >>> 0);
+}
+
+// Bounded LRU cache for legal move generation keyed by boardPositionKey
+const legalMoveCache = new Map<string, string[]>();
+
+function sideToNum(side: Side): 1 | -1 {
+  return side === 'red' ? 1 : -1;
 }
 
 function oppositeSide(side: Side): Side {
@@ -73,34 +166,66 @@ function sideCn(side: Side): string {
   return side === 'red' ? '红方' : '蓝方';
 }
 
-function inBounds(r: number, c: number): boolean {
-  return r >= 0 && r < XIANGQI_ROWS && c >= 0 && c < XIANGQI_COLS;
+function parseMoveToSquares(code: string): [number, number] | null {
+  if (code.length !== 4) return null;
+  const c1 = code.charCodeAt(0) - 97;
+  const rank1 = code.charCodeAt(1) - 48;
+  const c2 = code.charCodeAt(2) - 97;
+  const rank2 = code.charCodeAt(3) - 48;
+  if (c1 < 0 || c1 > 8 || c2 < 0 || c2 > 8 || rank1 < 0 || rank1 > 9 || rank2 < 0 || rank2 > 9) {
+    return null;
+  }
+  const r1 = 9 - rank1;
+  const r2 = 9 - rank2;
+  return [r1 * 9 + c1, r2 * 9 + c2];
 }
 
-function toMoveCode(r1: number, c1: number, r2: number, c2: number): string {
-  return `${FILES[c1]}${9 - r1}${FILES[c2]}${9 - r2}`;
-}
-
-function parseMoveCode(code: string): [number, number, number, number] | null {
-  const m = /^([a-i])([0-9])([a-i])([0-9])$/.exec(code.trim().toLowerCase());
-  if (!m) return null;
-  const c1 = FILES.indexOf(m[1]);
-  const r1 = 9 - Number(m[2]);
-  const c2 = FILES.indexOf(m[3]);
-  const r2 = 9 - Number(m[4]);
-  return [r1, c1, r2, c2];
-}
-
-function boardPositionKey(board: string[][], activeSide: Side): string {
-  let out = '';
+function boardToInt8(board: string[][]): Int8Array {
+  const arr = new Int8Array(BOARD_SIZE);
   for (let r = 0; r < XIANGQI_ROWS; r++) {
-    if (r > 0) out += '/';
     const row = board[r];
+    const base = r * 9;
     for (let c = 0; c < XIANGQI_COLS; c++) {
-      out += row[c] || '.';
+      const p = row[c];
+      if (p) arr[base + c] = CHAR_TO_CODE[p] ?? 0;
     }
   }
-  return `${out}|${activeSide === 'red' ? 'r' : 'b'}`;
+  return arr;
+}
+
+function flatStringToInt8(str: string): Int8Array {
+  const arr = new Int8Array(BOARD_SIZE);
+  for (let i = 0; i < BOARD_SIZE && i < str.length; i++) {
+    const ch = str[i];
+    if (ch !== '.') arr[i] = CHAR_TO_CODE[ch] ?? 0;
+  }
+  return arr;
+}
+
+function int8ToFlatString(b: Int8Array): string {
+  let out = '';
+  for (let i = 0; i < BOARD_SIZE; i++) {
+    out += CODE_TO_CHAR[b[i]];
+  }
+  return out;
+}
+
+function int8ToPositionKey(b: Int8Array, sideNum: 1 | -1): string {
+  return `${int8ToFlatString(b)}|${sideNum === 1 ? 'r' : 'b'}`;
+}
+
+function int8ToBoard2D(b: Int8Array): string[][] {
+  const board: string[][] = new Array(XIANGQI_ROWS);
+  for (let r = 0; r < XIANGQI_ROWS; r++) {
+    const row: string[] = new Array(XIANGQI_COLS);
+    const base = r * 9;
+    for (let c = 0; c < XIANGQI_COLS; c++) {
+      const code = b[base + c];
+      row[c] = code === 0 ? '' : CODE_TO_CHAR[code];
+    }
+    board[r] = row;
+  }
+  return board;
 }
 
 function initialBoard(): string[][] {
@@ -118,324 +243,603 @@ function initialBoard(): string[][] {
   ];
 }
 
-function pseudoMovesForPiece(board: string[][], r: number, c: number): [number, number][] {
-  const p = board[r][c];
-  if (!p) return [];
-  const side = pieceSide(p)!;
-  const type = p.toLowerCase();
-  const res: [number, number][] = [];
+function findKingSq(b: Int8Array, sideNum: 1 | -1): number {
+  const target = sideNum * P_KING;
+  const rStart = sideNum === 1 ? 7 : 0;
+  const rEnd = sideNum === 1 ? 9 : 2;
+  for (let r = rStart; r <= rEnd; r++) {
+    const base = r * 9;
+    if (b[base + 3] === target) return base + 3;
+    if (b[base + 4] === target) return base + 4;
+    if (b[base + 5] === target) return base + 5;
+  }
+  return -1;
+}
 
-  const pushIfValid = (nr: number, nc: number) => {
-    if (!inBounds(nr, nc)) return;
-    if (pieceSide(board[nr][nc]) === side) return;
-    res.push([nr, nc]);
+/**
+ * O(1) reverse-ray check detection from the King's square (zero allocations).
+ * Checks: opponent Rook, Cannon, Flying General (facing kings), Knight, Pawn.
+ */
+function isInCheckFast(b: Int8Array, sideNum: 1 | -1): boolean {
+  const kSq = findKingSq(b, sideNum);
+  if (kSq === -1) return true;
+  const kr = (kSq / 9) | 0;
+  const kc = kSq - kr * 9;
+  const opp = -sideNum;
+  const oppKing = opp * P_KING;
+  const oppRook = opp * P_ROOK;
+  const oppCannon = opp * P_CANNON;
+  const oppKnight = opp * P_KNIGHT;
+  const oppPawn = opp * P_PAWN;
+
+  // 4 orthogonal rays: Rook, Flying General, Cannon
+  for (let d = 0; d < 4; d++) {
+    const dr = ORTHO_DR[d];
+    const dc = ORTHO_DC[d];
+    let r = kr + dr;
+    let c = kc + dc;
+    let jumped = false;
+    while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+      const p = b[r * 9 + c];
+      if (p !== P_EMPTY) {
+        if (!jumped) {
+          if (p === oppRook) return true;
+          if (dc === 0 && p === oppKing) return true;
+          jumped = true;
+        } else {
+          if (p === oppCannon) return true;
+          break;
+        }
+      }
+      r += dr;
+      c += dc;
+    }
+  }
+
+  // 8 Knight attacks checked via the 4 diagonal leg squares adjacent to King
+  for (let d = 0; d < 4; d++) {
+    const dr = DIAG_DR[d];
+    const dc = DIAG_DC[d];
+    const lr = kr + dr;
+    const lc = kc + dc;
+    if (lr < 0 || lr >= 10 || lc < 0 || lc >= 9) continue;
+    if (b[lr * 9 + lc] !== P_EMPTY) continue;
+    const nr1 = kr + dr * 2;
+    const nc1 = kc + dc;
+    if (nr1 >= 0 && nr1 < 10 && nc1 >= 0 && nc1 < 9 && b[nr1 * 9 + nc1] === oppKnight) return true;
+    const nr2 = kr + dr;
+    const nc2 = kc + dc * 2;
+    if (nr2 >= 0 && nr2 < 10 && nc2 >= 0 && nc2 < 9 && b[nr2 * 9 + nc2] === oppKnight) return true;
+  }
+
+  // 3 Pawn attacks (Red king in rows 7..9 attacked by Blue pawn from row-1 or col±1; Blue king in rows 0..2 attacked by Red pawn from row+1 or col±1)
+  const pr = kr - sideNum;
+  if (pr >= 0 && pr < 10 && b[pr * 9 + kc] === oppPawn) return true;
+  if (kc > 0 && b[kr * 9 + (kc - 1)] === oppPawn) return true;
+  if (kc < 8 && b[kr * 9 + (kc + 1)] === oppPawn) return true;
+
+  return false;
+}
+
+/**
+ * Checks whether `attackerSide` has at least one LEGAL capture of square `(tr, tc)` on `b`.
+ * Uses O(1) reverse-ray candidate lookup + in-place make/unmake (zero allocations).
+ */
+function canLegallyCaptureSquareFast(b: Int8Array, attackerSide: 1 | -1, tr: number, tc: number): boolean {
+  const tSq = tr * 9 + tc;
+  const savedTarget = b[tSq];
+  const aKing = attackerSide * P_KING;
+  const aAdvisor = attackerSide * P_ADVISOR;
+  const aElephant = attackerSide * P_ELEPHANT;
+  const aKnight = attackerSide * P_KNIGHT;
+  const aRook = attackerSide * P_ROOK;
+  const aCannon = attackerSide * P_CANNON;
+  const aPawn = attackerSide * P_PAWN;
+
+  const tryFrom = (fromSq: number): boolean => {
+    const piece = b[fromSq];
+    b[tSq] = piece;
+    b[fromSq] = P_EMPTY;
+    const ok = !isInCheckFast(b, attackerSide);
+    b[fromSq] = piece;
+    b[tSq] = savedTarget;
+    return ok;
   };
 
-  if (type === 'k') {
-    const rMin = side === 'red' ? 7 : 0;
-    const rMax = side === 'red' ? 9 : 2;
-    for (const [dr, dc] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-    ]) {
-      const nr = r + dr;
-      const nc = c + dc;
-      if (nr >= rMin && nr <= rMax && nc >= 3 && nc <= 5) pushIfValid(nr, nc);
+  // 1. Orthogonal rays: Rook, Cannon, adjacent Palace King
+  for (let d = 0; d < 4; d++) {
+    const dr = ORTHO_DR[d];
+    const dc = ORTHO_DC[d];
+    let r = tr + dr;
+    let c = tc + dc;
+    let dist = 1;
+    let jumped = false;
+    while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+      const sq = r * 9 + c;
+      const p = b[sq];
+      if (p !== P_EMPTY) {
+        if (!jumped) {
+          if (p === aRook && tryFrom(sq)) return true;
+          if (
+            dist === 1 &&
+            p === aKing &&
+            tc >= 3 &&
+            tc <= 5 &&
+            (attackerSide === 1 ? tr >= 7 : tr <= 2) &&
+            tryFrom(sq)
+          ) {
+            return true;
+          }
+          jumped = true;
+        } else {
+          if (p === aCannon && tryFrom(sq)) return true;
+          break;
+        }
+      }
+      r += dr;
+      c += dc;
+      dist++;
     }
-  } else if (type === 'a') {
-    const rMin = side === 'red' ? 7 : 0;
-    const rMax = side === 'red' ? 9 : 2;
-    for (const [dr, dc] of [
-      [-1, -1],
-      [-1, 1],
-      [1, -1],
-      [1, 1],
-    ]) {
-      const nr = r + dr;
-      const nc = c + dc;
-      if (nr >= rMin && nr <= rMax && nc >= 3 && nc <= 5) pushIfValid(nr, nc);
+  }
+
+  // 2. Knight via 4 diagonal legs
+  for (let d = 0; d < 4; d++) {
+    const dr = DIAG_DR[d];
+    const dc = DIAG_DC[d];
+    const lr = tr + dr;
+    const lc = tc + dc;
+    if (lr < 0 || lr >= 10 || lc < 0 || lc >= 9) continue;
+    if (b[lr * 9 + lc] !== P_EMPTY) continue;
+    const nr1 = tr + dr * 2;
+    const nc1 = tc + dc;
+    if (nr1 >= 0 && nr1 < 10 && nc1 >= 0 && nc1 < 9) {
+      const sq = nr1 * 9 + nc1;
+      if (b[sq] === aKnight && tryFrom(sq)) return true;
     }
-  } else if (type === 'b') {
-    for (const [dr, dc] of [
-      [-2, -2],
-      [-2, 2],
-      [2, -2],
-      [2, 2],
-    ]) {
-      const nr = r + dr;
-      const nc = c + dc;
-      const er = r + dr / 2;
-      const ec = c + dc / 2;
-      if (!inBounds(nr, nc)) continue;
-      if (side === 'red' && nr < 5) continue;
-      if (side === 'blue' && nr > 4) continue;
-      if (board[er][ec] !== '') continue;
-      pushIfValid(nr, nc);
+    const nr2 = tr + dr;
+    const nc2 = tc + dc * 2;
+    if (nr2 >= 0 && nr2 < 10 && nc2 >= 0 && nc2 < 9) {
+      const sq = nr2 * 9 + nc2;
+      if (b[sq] === aKnight && tryFrom(sq)) return true;
     }
-  } else if (type === 'n') {
-    const jumps: [number, number, number, number][] = [
-      [-2, -1, -1, 0],
-      [-2, 1, -1, 0],
-      [2, -1, 1, 0],
-      [2, 1, 1, 0],
-      [-1, -2, 0, -1],
-      [1, -2, 0, -1],
-      [-1, 2, 0, 1],
-      [1, 2, 0, 1],
-    ];
-    for (const [dr, dc, lr, lc] of jumps) {
-      const nr = r + dr;
-      const nc = c + dc;
-      if (!inBounds(nr, nc)) continue;
-      if (board[r + lr][c + lc] !== '') continue;
-      pushIfValid(nr, nc);
+  }
+
+  // 3. Pawn (Red pawn attacks from tr+1, or tr±0,tc±1 if tr <= 4; Blue pawn attacks from tr-1, or tc±1 if tr >= 5)
+  const pawnFromR = tr + attackerSide;
+  if (pawnFromR >= 0 && pawnFromR < 10) {
+    const sq = pawnFromR * 9 + tc;
+    if (b[sq] === aPawn && tryFrom(sq)) return true;
+  }
+  const crossedForAttacker = attackerSide === 1 ? tr <= 4 : tr >= 5;
+  if (crossedForAttacker) {
+    if (tc > 0 && b[tr * 9 + (tc - 1)] === aPawn && tryFrom(tr * 9 + (tc - 1))) return true;
+    if (tc < 8 && b[tr * 9 + (tc + 1)] === aPawn && tryFrom(tr * 9 + (tc + 1))) return true;
+  }
+
+  // 4. Advisor (only if target is inside attacker's palace)
+  const rMin = attackerSide === 1 ? 7 : 0;
+  const rMax = attackerSide === 1 ? 9 : 2;
+  if (tc >= 3 && tc <= 5 && tr >= rMin && tr <= rMax) {
+    for (let d = 0; d < 4; d++) {
+      const ar = tr + DIAG_DR[d];
+      const ac = tc + DIAG_DC[d];
+      if (ac >= 3 && ac <= 5 && ar >= rMin && ar <= rMax) {
+        const sq = ar * 9 + ac;
+        if (b[sq] === aAdvisor && tryFrom(sq)) return true;
+      }
     }
-  } else if (type === 'r') {
-    for (const [dr, dc] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-    ]) {
+  }
+
+  // 5. Elephant (only if target is on attacker's side of the river)
+  const ownHalf = attackerSide === 1 ? tr >= 5 : tr <= 4;
+  if (ownHalf) {
+    for (let d = 0; d < 4; d++) {
+      const er = tr + DIAG_DR[d];
+      const ec = tc + DIAG_DC[d];
+      const br = tr + DIAG_DR[d] * 2;
+      const bc = tc + DIAG_DC[d] * 2;
+      if (br < 0 || br >= 10 || bc < 0 || bc >= 9) continue;
+      if (attackerSide === 1 ? br < 5 : br > 4) continue;
+      if (b[er * 9 + ec] !== P_EMPTY) continue;
+      const sq = br * 9 + bc;
+      if (b[sq] === aElephant && tryFrom(sq)) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Generates pseudo-legal target squares for a single piece at `sq`, invoking `cb(toSq)`.
+ * If `cb` returns `true`, stops early (enables O(1) short-circuiting!).
+ */
+function forEachPiecePseudoMove(b: Int8Array, sq: number, sideNum: 1 | -1, cb: (toSq: number) => boolean | void): boolean {
+  const p = b[sq];
+  const type = p > 0 ? p : -p;
+  const r = (sq / 9) | 0;
+  const c = sq - r * 9;
+
+  if (type === P_ROOK) {
+    for (let d = 0; d < 4; d++) {
+      const dr = ORTHO_DR[d];
+      const dc = ORTHO_DC[d];
       let nr = r + dr;
       let nc = c + dc;
-      while (inBounds(nr, nc)) {
-        if (board[nr][nc] === '') {
-          res.push([nr, nc]);
+      while (nr >= 0 && nr < 10 && nc >= 0 && nc < 9) {
+        const tSq = nr * 9 + nc;
+        const tp = b[tSq];
+        if (tp === P_EMPTY) {
+          if (cb(tSq)) return true;
         } else {
-          if (pieceSide(board[nr][nc]) !== side) res.push([nr, nc]);
+          if (tp * sideNum < 0 && cb(tSq)) return true;
           break;
         }
         nr += dr;
         nc += dc;
       }
     }
-  } else if (type === 'c') {
-    for (const [dr, dc] of [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-    ]) {
+  } else if (type === P_CANNON) {
+    for (let d = 0; d < 4; d++) {
+      const dr = ORTHO_DR[d];
+      const dc = ORTHO_DC[d];
       let nr = r + dr;
       let nc = c + dc;
       let jumped = false;
-      while (inBounds(nr, nc)) {
+      while (nr >= 0 && nr < 10 && nc >= 0 && nc < 9) {
+        const tSq = nr * 9 + nc;
+        const tp = b[tSq];
         if (!jumped) {
-          if (board[nr][nc] === '') {
-            res.push([nr, nc]);
+          if (tp === P_EMPTY) {
+            if (cb(tSq)) return true;
           } else {
             jumped = true;
           }
-        } else if (board[nr][nc] !== '') {
-          if (pieceSide(board[nr][nc]) !== side) res.push([nr, nc]);
+        } else if (tp !== P_EMPTY) {
+          if (tp * sideNum < 0 && cb(tSq)) return true;
           break;
         }
         nr += dr;
         nc += dc;
       }
     }
-  } else if (type === 'p') {
-    const forward = side === 'red' ? -1 : 1;
-    pushIfValid(r + forward, c);
-    const crossed = side === 'red' ? r <= 4 : r >= 5;
+  } else if (type === P_KNIGHT) {
+    for (let i = 0; i < 8; i++) {
+      const nr = r + KNIGHT_DR[i];
+      const nc = c + KNIGHT_DC[i];
+      if (nr < 0 || nr >= 10 || nc < 0 || nc >= 9) continue;
+      if (b[(r + KNIGHT_LR[i]) * 9 + (c + KNIGHT_LC[i])] !== P_EMPTY) continue;
+      const tSq = nr * 9 + nc;
+      if (b[tSq] * sideNum <= 0 && cb(tSq)) return true;
+    }
+  } else if (type === P_PAWN) {
+    const nr = r - sideNum;
+    if (nr >= 0 && nr < 10) {
+      const tSq = nr * 9 + c;
+      if (b[tSq] * sideNum <= 0 && cb(tSq)) return true;
+    }
+    const crossed = sideNum === 1 ? r <= 4 : r >= 5;
     if (crossed) {
-      pushIfValid(r, c - 1);
-      pushIfValid(r, c + 1);
+      if (c > 0 && b[sq - 1] * sideNum <= 0 && cb(sq - 1)) return true;
+      if (c < 8 && b[sq + 1] * sideNum <= 0 && cb(sq + 1)) return true;
     }
-  }
-
-  return res;
-}
-
-function findGeneral(board: string[][], side: Side): [number, number] | null {
-  const target = side === 'red' ? 'K' : 'k';
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 3; c <= 5; c++) {
-      if (board[r][c] === target) return [r, c];
+  } else if (type === P_ELEPHANT) {
+    for (let d = 0; d < 4; d++) {
+      const dr = DIAG_DR[d];
+      const dc = DIAG_DC[d];
+      const nr = r + dr * 2;
+      const nc = c + dc * 2;
+      if (nr < 0 || nr >= 10 || nc < 0 || nc >= 9) continue;
+      if (sideNum === 1 ? nr < 5 : nr > 4) continue;
+      if (b[(r + dr) * 9 + (c + dc)] !== P_EMPTY) continue;
+      const tSq = nr * 9 + nc;
+      if (b[tSq] * sideNum <= 0 && cb(tSq)) return true;
     }
-  }
-  return null;
-}
-
-function generalsFacing(board: string[][]): boolean {
-  const rk = findGeneral(board, 'red');
-  const bk = findGeneral(board, 'blue');
-  if (!rk || !bk || rk[1] !== bk[1]) return false;
-  const col = rk[1];
-  for (let r = bk[0] + 1; r < rk[0]; r++) {
-    if (board[r][col] !== '') return false;
-  }
-  return true;
-}
-
-function isInCheck(board: string[][], side: Side): boolean {
-  const king = findGeneral(board, side);
-  if (!king) return true;
-  if (generalsFacing(board)) return true;
-  const opp = oppositeSide(side);
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      if (pieceSide(board[r][c]) !== opp) continue;
-      const targets = pseudoMovesForPiece(board, r, c);
-      if (targets.some(([tr, tc]) => tr === king[0] && tc === king[1])) {
-        return true;
+  } else if (type === P_ADVISOR) {
+    const rMin = sideNum === 1 ? 7 : 0;
+    const rMax = sideNum === 1 ? 9 : 2;
+    for (let d = 0; d < 4; d++) {
+      const nr = r + DIAG_DR[d];
+      const nc = c + DIAG_DC[d];
+      if (nr >= rMin && nr <= rMax && nc >= 3 && nc <= 5) {
+        const tSq = nr * 9 + nc;
+        if (b[tSq] * sideNum <= 0 && cb(tSq)) return true;
+      }
+    }
+  } else if (type === P_KING) {
+    const rMin = sideNum === 1 ? 7 : 0;
+    const rMax = sideNum === 1 ? 9 : 2;
+    for (let d = 0; d < 4; d++) {
+      const nr = r + ORTHO_DR[d];
+      const nc = c + ORTHO_DC[d];
+      if (nr >= rMin && nr <= rMax && nc >= 3 && nc <= 5) {
+        const tSq = nr * 9 + nc;
+        if (b[tSq] * sideNum <= 0 && cb(tSq)) return true;
       }
     }
   }
   return false;
 }
 
-function applyRawMove(board: string[][], r1: number, c1: number, r2: number, c2: number): string[][] {
-  const next = board.map((row) => [...row]);
-  next[r2][c2] = next[r1][c1];
-  next[r1][c1] = '';
-  return next;
+/**
+ * Generates all legal moves into `outMoves` (packed `(from << 7) | to`), using in-place make/unmake.
+ */
+function generateLegalMovesFast(b: Int8Array, sideNum: 1 | -1, outMoves: Int16Array): number {
+  let count = 0;
+  for (let sq = 0; sq < BOARD_SIZE; sq++) {
+    const p = b[sq];
+    if (p * sideNum <= 0) continue;
+    forEachPiecePseudoMove(b, sq, sideNum, (tSq) => {
+      const saved = b[tSq];
+      b[tSq] = p;
+      b[sq] = P_EMPTY;
+      if (!isInCheckFast(b, sideNum)) {
+        outMoves[count++] = (sq << 7) | tSq;
+      }
+      b[sq] = p;
+      b[tSq] = saved;
+    });
+  }
+  return count;
 }
 
-function getAllLegalMoves(board: string[][], side: Side): string[] {
-  const moves: string[] = [];
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      if (pieceSide(board[r][c]) !== side) continue;
-      for (const [nr, nc] of pseudoMovesForPiece(board, r, c)) {
-        const next = applyRawMove(board, r, c, nr, nc);
-        if (!isInCheck(next, side)) {
-          moves.push(toMoveCode(r, c, nr, nc));
-        }
-      }
-    }
+/**
+ * Short-circuiting check whether `sideNum` has at least ONE legal move (used for mate & stalemate).
+ */
+function hasAnyLegalMoveFast(b: Int8Array, sideNum: 1 | -1): boolean {
+  for (let sq = 0; sq < BOARD_SIZE; sq++) {
+    const p = b[sq];
+    if (p * sideNum <= 0) continue;
+    const found = forEachPiecePseudoMove(b, sq, sideNum, (tSq) => {
+      const saved = b[tSq];
+      b[tSq] = p;
+      b[sq] = P_EMPTY;
+      const ok = !isInCheckFast(b, sideNum);
+      b[sq] = p;
+      b[tSq] = saved;
+      return ok;
+    });
+    if (found) return true;
   }
+  return false;
+}
+
+const SHARED_MOVE_BUF = new Int16Array(128);
+
+function getLegalMoveCodesCached(b: Int8Array, sideNum: 1 | -1): string[] {
+  const key = int8ToPositionKey(b, sideNum);
+  const cached = legalMoveCache.get(key);
+  if (cached) return cached;
+
+  const count = generateLegalMovesFast(b, sideNum, SHARED_MOVE_BUF);
+  const moves: string[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const packed = SHARED_MOVE_BUF[i];
+    moves[i] = SQ_COORD[packed >> 7] + SQ_COORD[packed & 0x7f];
+  }
+
+  if (legalMoveCache.size >= LEGAL_CACHE_MAX) {
+    const firstKey = legalMoveCache.keys().next().value;
+    if (firstKey !== undefined) legalMoveCache.delete(firstKey);
+  }
+  legalMoveCache.set(key, moves);
   return moves;
 }
 
-function canLegallyCaptureSquare(board: string[][], side: Side, targetR: number, targetC: number): boolean {
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      if (pieceSide(board[r][c]) !== side) continue;
-      const targets = pseudoMovesForPiece(board, r, c);
-      if (targets.some(([tr, tc]) => tr === targetR && tc === targetC)) {
-        const after = applyRawMove(board, r, c, targetR, targetC);
-        if (!isInCheck(after, side)) return true;
+function isProtectedAfterCaptureFast(b: Int8Array, attackerSq: number, targetSq: number, defenderSide: 1 | -1): boolean {
+  const attacker = b[attackerSq];
+  const target = b[targetSq];
+  b[targetSq] = attacker;
+  b[attackerSq] = P_EMPTY;
+  const tr = (targetSq / 9) | 0;
+  const tc = targetSq - tr * 9;
+  const defended = canLegallyCaptureSquareFast(b, defenderSide, tr, tc);
+  b[attackerSq] = attacker;
+  b[targetSq] = target;
+  return defended;
+}
+
+/**
+ * 增量真捉检测（仅扫描“刚移动的子”以及因移出 fromSq / 落入 toSq 新暴露或新架炮的攻击线），
+ * 并返回被捉对方棋子的稳定 pieceId（支持严格对齐“长捉同一子”规则）。
+ * 调用时 `b` 为走完 (fromSq -> toSq) 后的局面，`ids` 为走完后的稳定棋子 ID 映射。
+ */
+function detectChasedPieceIdsFast(
+  b: Int8Array,
+  ids: Int8Array,
+  sideNum: 1 | -1,
+  fromSq: number,
+  toSq: number,
+): number[] {
+  const opp = (-sideNum) as 1 | -1;
+  const candidateAttackers: number[] = [];
+  const seenAttacker = new Uint8Array(BOARD_SIZE);
+
+  const addAttacker = (sq: number) => {
+    if (seenAttacker[sq]) return;
+    const p = b[sq];
+    if (p * sideNum <= 0) return;
+    const t = p > 0 ? p : -p;
+    // 规则：帅/将与兵/卒允许长捉，不计为违例捉子
+    if (t === P_KING || t === P_PAWN) return;
+    seenAttacker[sq] = 1;
+    candidateAttackers.push(sq);
+  };
+
+  // 1. 刚移动的棋子本身
+  addAttacker(toSq);
+
+  // 2. 因离格 fromSq 暴露的闪捉（车/炮射线 + 蹩马腿解除 + 塞象眼解除）
+  const fr = (fromSq / 9) | 0;
+  const fc = fromSq - fr * 9;
+  const myRook = sideNum * P_ROOK;
+  const myCannon = sideNum * P_CANNON;
+  const myKnight = sideNum * P_KNIGHT;
+  const myElephant = sideNum * P_ELEPHANT;
+
+  for (let d = 0; d < 4; d++) {
+    const dr = ORTHO_DR[d];
+    const dc = ORTHO_DC[d];
+    let r = fr + dr;
+    let c = fc + dc;
+    let passed = 0;
+    while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+      const sq = r * 9 + c;
+      const p = b[sq];
+      if (p !== P_EMPTY) {
+        if (passed === 0 && (p === myRook || p === myCannon)) addAttacker(sq);
+        else if (passed === 1 && p === myCannon) addAttacker(sq);
+        passed++;
+        if (passed >= 2) break;
       }
+      r += dr;
+      c += dc;
     }
+    // 解除蹩马腿：紧邻 fromSq 正交方向的己方马
+    const nr = fr + dr;
+    const nc = fc + dc;
+    if (nr >= 0 && nr < 10 && nc >= 0 && nc < 9 && b[nr * 9 + nc] === myKnight) {
+      addAttacker(nr * 9 + nc);
+    }
+  }
+  // 解除塞象眼：紧邻 fromSq 斜向的己方相/象
+  for (let d = 0; d < 4; d++) {
+    const er = fr + DIAG_DR[d];
+    const ec = fc + DIAG_DC[d];
+    if (er >= 0 && er < 10 && ec >= 0 && ec < 9 && b[er * 9 + ec] === myElephant) {
+      addAttacker(er * 9 + ec);
+    }
+  }
+
+  // 3. 因落格 toSq 架起新炮架（己方炮沿 toSq 四向第一子即为新架炮）
+  const tr0 = (toSq / 9) | 0;
+  const tc0 = toSq - tr0 * 9;
+  for (let d = 0; d < 4; d++) {
+    const dr = ORTHO_DR[d];
+    const dc = ORTHO_DC[d];
+    let r = tr0 + dr;
+    let c = tc0 + dc;
+    while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+      const sq = r * 9 + c;
+      const p = b[sq];
+      if (p !== P_EMPTY) {
+        if (p === myCannon) addAttacker(sq);
+        break;
+      }
+      r += dr;
+      c += dc;
+    }
+  }
+
+  const chased: number[] = [];
+  for (let i = 0; i < candidateAttackers.length; i++) {
+    const aSq = candidateAttackers[i];
+    const aPiece = b[aSq];
+    const aType = aPiece > 0 ? aPiece : -aPiece;
+
+    forEachPiecePseudoMove(b, aSq, sideNum, (tSq) => {
+      const tPiece = b[tSq];
+      if (tPiece * opp <= 0) return;
+      const tType = tPiece > 0 ? tPiece : -tPiece;
+      if (tType === P_KING) return; // 捉帅属于将军
+      if (tType === P_PAWN) {
+        const tr = (tSq / 9) | 0;
+        const targetCrossed = opp === 1 ? tr <= 4 : tr >= 5;
+        if (!targetCrossed) return; // 未过河兵/卒不算有效被捉目标
+      }
+
+      // 攻击方必须能合法吃掉目标
+      b[tSq] = aPiece;
+      b[aSq] = P_EMPTY;
+      const legalCap = !isInCheckFast(b, sideNum);
+      b[aSq] = aPiece;
+      b[tSq] = tPiece;
+      if (!legalCap) return;
+
+      const isProtected = isProtectedAfterCaptureFast(b, aSq, tSq, opp);
+      const isLowerAttackingHigher = TYPE_VAL[aType] < TYPE_VAL[tType];
+      if (!isProtected || isLowerAttackingHigher) {
+        const pid = ids[tSq];
+        if (pid > 0 && !chased.includes(pid)) {
+          chased.push(pid);
+        }
+      }
+    });
+  }
+
+  return chased;
+}
+
+/**
+ * 快速“叫杀”判定：仅检查本方能给对方将军的着法，且用 hasAnyLegalMoveFast 短路判断对方是否无解。
+ */
+function isThreateningMateFast(b: Int8Array, sideNum: 1 | -1): boolean {
+  const opp = (-sideNum) as 1 | -1;
+  const oppKSq = findKingSq(b, opp);
+  if (oppKSq === -1) return true;
+  const okr = (oppKSq / 9) | 0;
+  const okc = oppKSq - okr * 9;
+
+  for (let sq = 0; sq < BOARD_SIZE; sq++) {
+    const p = b[sq];
+    if (p * sideNum <= 0) continue;
+    const t = p > 0 ? p : -p;
+    const r = (sq / 9) | 0;
+    const c = sq - r * 9;
+    // Skip pieces that cannot directly attack oppKing and are not aligned with oppKing (no discovered check possible)
+    const onKingLine = r === okr || c === okc;
+    if (!onKingLine) {
+      if (t === P_ADVISOR || t === P_ELEPHANT || t === P_KING) continue;
+      if (t === P_PAWN && Math.abs(r - okr) + Math.abs(c - okc) > 2) continue;
+      if (t === P_KNIGHT && Math.abs(r - okr) + Math.abs(c - okc) > 5) continue;
+    }
+
+    const foundMate = forEachPiecePseudoMove(b, sq, sideNum, (tSq) => {
+      const tr = (tSq / 9) | 0;
+      const tc = tSq - tr * 9;
+      // Fast filter: if neither source nor destination can give/discover check on oppKing, skip make/unmake
+      if (!onKingLine) {
+        if (t === P_ROOK && tr !== okr && tc !== okc) return false;
+        if (t === P_CANNON && tr !== okr && tc !== okc) return false;
+        if (t === P_KNIGHT && Math.abs(tr - okr) + Math.abs(tc - okc) !== 3) return false;
+        if (t === P_PAWN && Math.abs(tr - okr) + Math.abs(tc - okc) !== 1) return false;
+      }
+
+      const saved = b[tSq];
+      b[tSq] = p;
+      b[sq] = P_EMPTY;
+      let isMate = false;
+      if (!isInCheckFast(b, sideNum) && isInCheckFast(b, opp)) {
+        if (!hasAnyLegalMoveFast(b, opp)) {
+          isMate = true;
+        }
+      }
+      b[sq] = p;
+      b[tSq] = saved;
+      return isMate;
+    });
+    if (foundMate) return true;
   }
   return false;
 }
 
-function isProtectedAfterCapture(board: string[][], attackerR: number, attackerC: number, targetR: number, targetC: number, defenderSide: Side): boolean {
-  const afterCapture = applyRawMove(board, attackerR, attackerC, targetR, targetC);
-  return canLegallyCaptureSquare(afterCapture, defenderSide, targetR, targetC);
-}
-
-/**
- * 检测本步着法是否构成中国象棋竞赛规则意义上的“真捉”：
- * - 帅/将与兵/卒攻击不计为禁止性长捉（规则允许将帅、兵卒长捉）
- * - 未过河兵/卒不计为被捉目标
- * - 攻击无根子，或以小捉大（如马/炮捉车）且为本步新产生或移子直接发起的合法吃子威胁，记为真捉
- * - 等价有根互换（如车兑有根车）属于“兑”，不记为捉
- */
-function detectChasedTargets(
-  prevBoard: string[][],
-  nextBoard: string[][],
-  side: Side,
-  movedToR: number,
-  movedToC: number,
-): string[] {
-  const opp = oppositeSide(side);
-  const chased = new Set<string>();
-
-  for (let ar = 0; ar < XIANGQI_ROWS; ar++) {
-    for (let ac = 0; ac < XIANGQI_COLS; ac++) {
-      const attacker = nextBoard[ar][ac];
-      if (pieceSide(attacker) !== side) continue;
-      const aType = attacker.toLowerCase();
-      // 规则：帅/将和兵/卒允许长捉，不构成违例捉子
-      if (aType === 'k' || aType === 'p') continue;
-
-      const targets = pseudoMovesForPiece(nextBoard, ar, ac);
-      for (const [tr, tc] of targets) {
-        const target = nextBoard[tr][tc];
-        if (pieceSide(target) !== opp) continue;
-        const tType = target.toLowerCase();
-        if (tType === 'k') continue; // 捉帅属于将军，由 check 单独统计
-        // 未过河兵/卒不算有效被捉子力
-        if (tType === 'p') {
-          const targetCrossed = opp === 'red' ? tr <= 4 : tr >= 5;
-          if (!targetCrossed) continue;
-        }
-
-        // 攻击方必须能合法吃掉该目标（不能送将或将帅照面）
-        const afterCap = applyRawMove(nextBoard, ar, ac, tr, tc);
-        if (isInCheck(afterCap, side)) continue;
-
-        const isProtected = isProtectedAfterCapture(nextBoard, ar, ac, tr, tc, opp);
-        const isLowerAttackingHigher = (PIECE_VAL[aType] ?? 0) < (PIECE_VAL[tType] ?? 0);
-
-        // 真捉判定：目标无根，或者小捉大（如马/炮捉车、仕/相捉车马炮）
-        if (!isProtected || isLowerAttackingHigher) {
-          const isMovedPiece = ar === movedToR && ac === movedToC;
-          if (!isMovedPiece) {
-            // 仅当此攻击为本步“闪捉”或刚去掉目标根时才计入，避免静止棋子误判
-            const hadSamePieceBefore = prevBoard[ar][ac] === attacker && prevBoard[tr][tc] === target;
-            if (hadSamePieceBefore) {
-              const prevTargets = pseudoMovesForPiece(prevBoard, ar, ac);
-              const attackedBefore = prevTargets.some(([pr, pc]) => pr === tr && pc === tc);
-              const wasProtectedBefore = attackedBefore
-                ? isProtectedAfterCapture(prevBoard, ar, ac, tr, tc, opp)
-                : false;
-              if (attackedBefore && (isProtected || !wasProtectedBefore)) {
-                continue;
-              }
-            }
-          }
-          chased.add(`${tType}@${tr},${tc}`);
-        }
-      }
-    }
-  }
-
-  return Array.from(chased);
-}
-
-/**
- * 检测本步着法后是否形成“叫杀”（若对方停一手，己方下一手即可直接将死）
- */
-function isThreateningMate(board: string[][], side: Side): boolean {
-  const opp = oppositeSide(side);
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      if (pieceSide(board[r][c]) !== side) continue;
-      for (const [nr, nc] of pseudoMovesForPiece(board, r, c)) {
-        const after = applyRawMove(board, r, c, nr, nc);
-        if (isInCheck(after, side)) continue;
-        if (!isInCheck(after, opp)) continue;
-        if (getAllLegalMoves(after, opp).length === 0) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * 检查双方是否均无进攻子力（仅剩帅/将、仕/士、相/象，无任何车马炮兵卒）
- */
-function hasInsufficientMatingMaterial(board: string[][]): boolean {
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      const p = board[r][c];
-      if (!p) continue;
-      const t = p.toLowerCase();
-      if (t === 'r' || t === 'n' || t === 'c' || t === 'p') {
-        return false;
-      }
+function hasInsufficientMatingMaterialFast(b: Int8Array): boolean {
+  for (let i = 0; i < BOARD_SIZE; i++) {
+    const p = b[i];
+    if (p === P_EMPTY) continue;
+    const t = p > 0 ? p : -p;
+    if (t === P_ROOK || t === P_KNIGHT || t === P_CANNON || t === P_PAWN) {
+      return false;
     }
   }
   return true;
+}
+
+interface AnalyzedCycleMove {
+  side: Side;
+  check: boolean;
+  threatMate: boolean;
+  chasedIds: number[];
+  movedPieceId: number;
 }
 
 type SideCycleNature =
@@ -445,22 +849,47 @@ type SideCycleNature =
   | 'perpetual_chase'
   | 'allowed';
 
-function classifySideCycleMoves(moves: XiangqiCycleEntry[]): SideCycleNature {
+/**
+ * 严格对齐中国象棋规则的循环着法分类：
+ * - 长将：循环内己方每步皆将军
+ * - 长杀 / 一将一杀：循环内己方每步皆将军或叫杀
+ * - 长捉（严格校验同一子，或所捉目标均在循环中被对手被迫逃离）：循环内己方每步皆真捉
+ * - 一将一捉：循环内己方每步皆将军或真捉（且至少有一将一捉，捉子为同一目标或被迫逃离目标）
+ */
+function classifySideCycleMoves(moves: AnalyzedCycleMove[], oppMovedPieceIds: Set<number>): SideCycleNature {
   if (moves.length === 0) return 'allowed';
-  const allChecks = moves.every((m) => m.check);
-  if (allChecks) return 'perpetual_check';
+  if (moves.every((m) => m.check)) return 'perpetual_check';
 
-  const allCheckOrMate = moves.every((m) => m.check || m.threatMate);
-  if (allCheckOrMate && moves.some((m) => m.threatMate)) {
+  if (moves.every((m) => m.check || m.threatMate) && moves.some((m) => m.threatMate)) {
     return 'perpetual_mate';
   }
 
-  const allChases = moves.every((m) => m.chased.length > 0);
-  if (allChases) return 'perpetual_chase';
+  const isTrueConsistentChase = (chaseMoves: AnalyzedCycleMove[]): boolean => {
+    if (chaseMoves.length === 0) return false;
+    // 1. 严格检查：所有捉子着法共同瞄准同一枚棋子（稳定 pieceId 交集非空 -> 严格长捉同一子）
+    const first = chaseMoves[0].chasedIds;
+    for (let i = 0; i < first.length; i++) {
+      const targetId = first[i];
+      if (chaseMoves.every((m) => m.chasedIds.includes(targetId))) {
+        return true;
+      }
+    }
+    // 2. 联合/交替长捉：每步所捉目标均在循环中被对手被迫走动逃离
+    return chaseMoves.every((m) => m.chasedIds.some((id) => oppMovedPieceIds.has(id)));
+  };
 
-  const allCheckOrChaseOrMate = moves.every((m) => m.check || m.threatMate || m.chased.length > 0);
-  if (allCheckOrChaseOrMate && moves.some((m) => m.check) && moves.some((m) => m.chased.length > 0)) {
-    return 'perpetual_check_and_chase';
+  if (moves.every((m) => m.chasedIds.length > 0) && isTrueConsistentChase(moves)) {
+    return 'perpetual_chase';
+  }
+
+  if (
+    moves.every((m) => m.check || m.threatMate || m.chasedIds.length > 0) &&
+    moves.some((m) => m.check)
+  ) {
+    const chaseOnly = moves.filter((m) => !m.check && !m.threatMate && m.chasedIds.length > 0);
+    if (chaseOnly.length > 0 && isTrueConsistentChase(chaseOnly)) {
+      return 'perpetual_check_and_chase';
+    }
   }
 
   return 'allowed';
@@ -491,70 +920,91 @@ interface RepetitionVerdict {
   warning: string | null;
 }
 
-function evaluateRepetition(baseKey: string, entries: XiangqiCycleEntry[]): RepetitionVerdict {
+/**
+ * 惰性循环裁决：仅在实际出现局面重复（count >= 2）时才回放循环窗口内的 4~8 步做真捉/叫杀分析，
+ * 非重复局面 0 开销！回放全程原地修改单个 Int8Array(90) + 稳定 pieceId 映射。
+ */
+function evaluateRepetitionLazy(
+  cycleBaseBoard: string,
+  cycleBaseKey: string,
+  entries: XiangqiCycleEntry[],
+): RepetitionVerdict {
   if (entries.length === 0) {
-    return {
-      occurrences: 1,
-      winner: null,
-      reason: null,
-      redNature: 'allowed',
-      blueNature: 'allowed',
-      warning: null,
-    };
+    return { occurrences: 1, winner: null, reason: null, redNature: 'allowed', blueNature: 'allowed', warning: null };
   }
   const latestKey = entries[entries.length - 1].key;
   const occPositions: number[] = [];
-  if (baseKey === latestKey) occPositions.push(0);
+  if (cycleBaseKey === latestKey) occPositions.push(0);
   for (let i = 0; i < entries.length; i++) {
     if (entries[i].key === latestKey) occPositions.push(i + 1);
   }
 
   const count = occPositions.length;
   if (count < 2) {
-    return {
-      occurrences: count,
-      winner: null,
-      reason: null,
-      redNature: 'allowed',
-      blueNature: 'allowed',
-      warning: null,
-    };
+    return { occurrences: count, winner: null, reason: null, redNature: 'allowed', blueNature: 'allowed', warning: null };
   }
 
-  // Analyze the repeating cycle moves
   const cycleStart = count >= 3 ? occPositions[count - 3] : occPositions[count - 2];
   const cycleEnd = occPositions[count - 1];
-  const cycleMoves = entries.slice(cycleStart, cycleEnd);
-  const redMoves = cycleMoves.filter((m) => m.side === 'red');
-  const blueMoves = cycleMoves.filter((m) => m.side === 'blue');
-  const redNature = classifySideCycleMoves(redMoves);
-  const blueNature = classifySideCycleMoves(blueMoves);
+
+  // Replay from cycleBaseBoard in-place with stable piece IDs
+  const b = flatStringToInt8(cycleBaseBoard);
+  const ids = new Int8Array(BOARD_SIZE);
+  let nextPid = 1;
+  for (let i = 0; i < BOARD_SIZE; i++) {
+    if (b[i] !== P_EMPTY) ids[i] = nextPid++;
+  }
+
+  const redMoves: AnalyzedCycleMove[] = [];
+  const blueMoves: AnalyzedCycleMove[] = [];
+  const redMovedIds = new Set<number>();
+  const blueMovedIds = new Set<number>();
+
+  for (let i = 0; i < cycleEnd; i++) {
+    const entry = entries[i];
+    const sqs = parseMoveToSquares(entry.move);
+    if (!sqs) continue;
+    const [fromSq, toSq] = sqs;
+    const movedPid = ids[fromSq];
+    b[toSq] = b[fromSq];
+    b[fromSq] = P_EMPTY;
+    ids[toSq] = movedPid;
+    ids[fromSq] = 0;
+
+    if (i >= cycleStart) {
+      const sideNum = sideToNum(entry.side);
+      const chasedIds = entry.check ? [] : detectChasedPieceIdsFast(b, ids, sideNum, fromSq, toSq);
+      const threatMate = entry.check ? false : isThreateningMateFast(b, sideNum);
+      const analyzed: AnalyzedCycleMove = {
+        side: entry.side,
+        check: entry.check,
+        threatMate,
+        chasedIds,
+        movedPieceId: movedPid,
+      };
+      if (entry.side === 'red') {
+        redMoves.push(analyzed);
+        if (movedPid > 0) redMovedIds.add(movedPid);
+      } else {
+        blueMoves.push(analyzed);
+        if (movedPid > 0) blueMovedIds.add(movedPid);
+      }
+    }
+  }
+
+  const redNature = classifySideCycleMoves(redMoves, blueMovedIds);
+  const blueNature = classifySideCycleMoves(blueMoves, redMovedIds);
   const redSev = NATURE_SEVERITY[redNature];
   const blueSev = NATURE_SEVERITY[blueNature];
 
   if (count >= 3) {
     if (redSev > 0 && blueSev === 0) {
-      return {
-        occurrences: count,
-        winner: 'blue',
-        reason: `红方${NATURE_CN[redNature]}违例判负`,
-        redNature,
-        blueNature,
-        warning: null,
-      };
+      return { occurrences: count, winner: 'blue', reason: `红方${NATURE_CN[redNature]}违例判负`, redNature, blueNature, warning: null };
     }
     if (blueSev > 0 && redSev === 0) {
-      return {
-        occurrences: count,
-        winner: 'red',
-        reason: `蓝方${NATURE_CN[blueNature]}违例判负`,
-        redNature,
-        blueNature,
-        warning: null,
-      };
+      return { occurrences: count, winner: 'red', reason: `蓝方${NATURE_CN[blueNature]}违例判负`, redNature, blueNature, warning: null };
     }
     if (redSev > 0 && blueSev > 0) {
-      // 规则：长将重于长捉/长杀；双方同级禁止着法不变作和
       if (redNature === 'perpetual_check' && blueNature !== 'perpetual_check') {
         return {
           occurrences: count,
@@ -584,17 +1034,9 @@ function evaluateRepetition(baseKey: string, entries: XiangqiCycleEntry[]): Repe
         warning: null,
       };
     }
-    return {
-      occurrences: count,
-      winner: 'draw',
-      reason: '三次重复局面，不变作和',
-      redNature,
-      blueNature,
-      warning: null,
-    };
+    return { occurrences: count, winner: 'draw', reason: '三次重复局面，不变作和', redNature, blueNature, warning: null };
   }
 
-  // count === 2: issue explicit warning before the 3rd repetition!
   let warning: string;
   if (redSev > 0 && blueSev === 0) {
     warning = `裁判警告：当前局面已重复 2 次，红方构成「${NATURE_CN[redNature]}」趋势，第 3 次重复将直接判红方负，红方必须变着！`;
@@ -606,36 +1048,7 @@ function evaluateRepetition(baseKey: string, entries: XiangqiCycleEntry[]): Repe
     warning = '裁判提醒：当前局面已重复 2 次，继续死循环重复到第 3 次将判「不变作和」。';
   }
 
-  return {
-    occurrences: count,
-    winner: null,
-    reason: null,
-    redNature,
-    blueNature,
-    warning,
-  };
-}
-
-function buildCycleEntry(
-  prevBoard: string[][],
-  nextBoard: string[][],
-  side: Side,
-  code: string,
-  r2: number,
-  c2: number,
-  oppCheck: boolean,
-): XiangqiCycleEntry {
-  const nextSide = oppositeSide(side);
-  const chased = oppCheck ? [] : detectChasedTargets(prevBoard, nextBoard, side, r2, c2);
-  const threatMate = oppCheck ? false : isThreateningMate(nextBoard, side);
-  return {
-    key: boardPositionKey(nextBoard, nextSide),
-    side,
-    move: code,
-    check: oppCheck,
-    threatMate,
-    chased,
-  };
+  return { occurrences: count, winner: null, reason: null, redNature, blueNature, warning };
 }
 
 interface MoveRuleRisk {
@@ -644,97 +1057,170 @@ interface MoveRuleRisk {
   repeat2WarnMoves: { code: string; detail: string }[];
 }
 
+const RISK_OPP_BUF = new Int16Array(128);
+
 function analyzeUpcomingMoveRisks(state: XiangqiState, side: Side, legalActions: string[]): MoveRuleRisk {
   const losingMoves: { code: string; reason: string }[] = [];
   const drawMoves: { code: string; reason: string }[] = [];
   const repeat2WarnMoves: { code: string; detail: string }[] = [];
 
-  const baseKey = state.cycleBaseKey || boardPositionKey(state.board, side);
   const entries = state.cycleEntries ?? [];
   if (entries.length === 0) {
     return { losingMoves, drawMoves, repeat2WarnMoves };
   }
 
-  const seenKeys = new Set<string>([baseKey]);
-  for (const e of entries) seenKeys.add(e.key);
-
+  const sideNum = sideToNum(side);
+  const oppNum = (-sideNum) as 1 | -1;
   const opp = oppositeSide(side);
+  const b = boardToInt8(state.board);
+  const baseBoard = state.cycleBaseBoard || int8ToFlatString(b);
+  const baseKey = state.cycleBaseKey || int8ToPositionKey(b, sideNum);
 
-  for (const code of legalActions) {
-    const parsed = parseMoveCode(code);
-    if (!parsed) continue;
-    const [r1, c1, r2, c2] = parsed;
-    if (state.board[r2][c2] !== '') continue; // Capture breaks any repetition cycle
-
-    const nextBoard = applyRawMove(state.board, r1, c1, r2, c2);
-    const nextKey = boardPositionKey(nextBoard, opp);
-    const oppCheck = isInCheck(nextBoard, opp);
-
-    if (seenKeys.has(nextKey)) {
-      const entry = buildCycleEntry(state.board, nextBoard, side, code, r2, c2, oppCheck);
-      const verdict = evaluateRepetition(baseKey, [...entries, entry]);
-      if (verdict.occurrences >= 3) {
-        if (verdict.winner === opp) {
-          losingMoves.push({ code, reason: verdict.reason ?? '长打违例判负' });
-        } else if (verdict.winner === 'draw') {
-          drawMoves.push({ code, reason: verdict.reason ?? '三次重复不变作和' });
+  const seenKeys = new Set<string>([baseKey]);
+  const seenHashes = new Set<number>();
+  {
+    // Build Zobrist hash set along the cycle in O(cycleLen) using incremental XOR (no 90-char strings!)
+    const rb = flatStringToInt8(baseBoard);
+    let rSide: 1 | -1 = baseKey.endsWith('|r') ? 1 : -1;
+    let [rHi, rLo] = computeBoardHash(rb, rSide);
+    seenHashes.add(packHash(rHi, rLo));
+    for (let i = 0; i < entries.length; i++) {
+      seenKeys.add(entries[i].key);
+      const sqs = parseMoveToSquares(entries[i].move);
+      if (sqs) {
+        const [fSq, tSq] = sqs;
+        const p = rb[fSq];
+        const cap = rb[tSq];
+        const fIdx = fSq * Z_STRIDE + (p + Z_PIECE_OFFSET);
+        const tIdx = tSq * Z_STRIDE + (p + Z_PIECE_OFFSET);
+        rHi ^= Z_HI[fIdx] ^ Z_HI[tIdx] ^ Z_SIDE_HI;
+        rLo ^= Z_LO[fIdx] ^ Z_LO[tIdx] ^ Z_SIDE_LO;
+        if (cap !== P_EMPTY) {
+          const cIdx = tSq * Z_STRIDE + (cap + Z_PIECE_OFFSET);
+          rHi ^= Z_HI[cIdx];
+          rLo ^= Z_LO[cIdx];
         }
-        continue;
+        rb[tSq] = p;
+        rb[fSq] = P_EMPTY;
+        rSide = (-rSide) as 1 | -1;
+        seenHashes.add(packHash(rHi, rLo));
       }
-      if (verdict.occurrences === 2) {
-        // Also look 1 ply ahead: if opponent has a reply that immediately lands on a 3rd repetition where `side` loses!
-        const oppReplies = getAllLegalMoves(nextBoard, opp);
-        let forcedLossReason: string | null = null;
-        for (const reply of oppReplies) {
-          const rp = parseMoveCode(reply);
-          if (!rp) continue;
-          const [rr1, rc1, rr2, rc2] = rp;
-          if (nextBoard[rr2][rc2] !== '') continue;
-          const afterOpp = applyRawMove(nextBoard, rr1, rc1, rr2, rc2);
-          const afterOppKey = boardPositionKey(afterOpp, side);
-          if (!seenKeys.has(afterOppKey)) continue;
-          const oppGivesCheck = isInCheck(afterOpp, side);
-          const oppEntry = buildCycleEntry(nextBoard, afterOpp, opp, reply, rr2, rc2, oppGivesCheck);
-          const v2 = evaluateRepetition(baseKey, [...entries, entry, oppEntry]);
-          if (v2.occurrences >= 3 && v2.winner === opp) {
-            forcedLossReason = v2.reason ?? '长打违例判负';
-            break;
+    }
+  }
+
+  const [curHi, curLo] = computeBoardHash(b, sideNum);
+  let evaluatedCandidates = 0;
+  for (let i = 0; i < legalActions.length; i++) {
+    const code = legalActions[i];
+    const sqs = parseMoveToSquares(code);
+    if (!sqs) continue;
+    const [fromSq, toSq] = sqs;
+    if (b[toSq] !== P_EMPTY) continue; // Capture breaks any repetition cycle
+
+    const movedPiece = b[fromSq];
+    const fIdx = fromSq * Z_STRIDE + (movedPiece + Z_PIECE_OFFSET);
+    const tIdx = toSq * Z_STRIDE + (movedPiece + Z_PIECE_OFFSET);
+    const nextHi = curHi ^ Z_HI[fIdx] ^ Z_HI[tIdx] ^ Z_SIDE_HI;
+    const nextLo = curLo ^ Z_LO[fIdx] ^ Z_LO[tIdx] ^ Z_SIDE_LO;
+    if (!seenHashes.has(packHash(nextHi, nextLo))) continue;
+
+    // In-place make move (only reached for the 0..3 moves that actually hit a seen position!)
+    b[toSq] = movedPiece;
+    b[fromSq] = P_EMPTY;
+
+    const nextKey = int8ToPositionKey(b, oppNum);
+    if (seenKeys.has(nextKey)) {
+      evaluatedCandidates++;
+      if (evaluatedCandidates <= MAX_RISK_EVALS) {
+        const oppCheck = isInCheckFast(b, oppNum);
+        const candEntry: XiangqiCycleEntry = { key: nextKey, side, move: code, check: oppCheck };
+        const withMove = [...entries, candEntry];
+        const verdict = evaluateRepetitionLazy(baseBoard, baseKey, withMove);
+
+        if (verdict.occurrences >= 3) {
+          if (verdict.winner === opp) {
+            losingMoves.push({ code, reason: verdict.reason ?? '长打违例判负' });
+          } else if (verdict.winner === 'draw') {
+            drawMoves.push({ code, reason: verdict.reason ?? '三次重复不变作和' });
           }
-        }
-        if (forcedLossReason) {
-          losingMoves.push({ code, reason: forcedLossReason });
-        } else {
-          const myNature = side === 'red' ? verdict.redNature : verdict.blueNature;
-          repeat2WarnMoves.push({
-            code,
-            detail: myNature !== 'allowed' ? `重复第2次(${NATURE_CN[myNature]}警告)` : '重复第2次(循环预警)',
-          });
+        } else if (verdict.occurrences === 2) {
+          // 1-ply lookahead: O(1) Zobrist pre-filter + bounded by MAX_REPLY_EVALS
+          const oppCount = generateLegalMovesFast(b, oppNum, RISK_OPP_BUF);
+          let forcedLossReason: string | null = null;
+          let replyEvaluated = 0;
+          for (let j = 0; j < oppCount; j++) {
+            const packed = RISK_OPP_BUF[j];
+            const rFrom = packed >> 7;
+            const rTo = packed & 0x7f;
+            if (b[rTo] !== P_EMPTY) continue;
+
+            const rPiece = b[rFrom];
+            const rfIdx = rFrom * Z_STRIDE + (rPiece + Z_PIECE_OFFSET);
+            const rtIdx = rTo * Z_STRIDE + (rPiece + Z_PIECE_OFFSET);
+            const afterHi = nextHi ^ Z_HI[rfIdx] ^ Z_HI[rtIdx] ^ Z_SIDE_HI;
+            const afterLo = nextLo ^ Z_LO[rfIdx] ^ Z_LO[rtIdx] ^ Z_SIDE_LO;
+            if (!seenHashes.has(packHash(afterHi, afterLo))) continue;
+
+            b[rTo] = rPiece;
+            b[rFrom] = P_EMPTY;
+            const afterOppKey = int8ToPositionKey(b, sideNum);
+            if (seenKeys.has(afterOppKey)) {
+              replyEvaluated++;
+              if (replyEvaluated <= MAX_REPLY_EVALS) {
+                const oppGivesCheck = isInCheckFast(b, sideNum);
+                const oppCode = SQ_COORD[rFrom] + SQ_COORD[rTo];
+                const v2 = evaluateRepetitionLazy(baseBoard, baseKey, [
+                  ...withMove,
+                  { key: afterOppKey, side: opp, move: oppCode, check: oppGivesCheck },
+                ]);
+                if (v2.occurrences >= 3 && v2.winner === opp) {
+                  forcedLossReason = v2.reason ?? '长打违例判负';
+                }
+              }
+            }
+            b[rFrom] = rPiece;
+            b[rTo] = P_EMPTY;
+            if (forcedLossReason || replyEvaluated >= MAX_REPLY_EVALS) break;
+          }
+
+          if (forcedLossReason) {
+            losingMoves.push({ code, reason: forcedLossReason });
+          } else {
+            const myNature = side === 'red' ? verdict.redNature : verdict.blueNature;
+            repeat2WarnMoves.push({
+              code,
+              detail: myNature !== 'allowed' ? `重复第2次(${NATURE_CN[myNature]}警告)` : '重复第2次(循环预警)',
+            });
+          }
         }
       }
     }
+
+    // In-place unmake move
+    b[fromSq] = movedPiece;
+    b[toSq] = P_EMPTY;
   }
 
   return { losingMoves, drawMoves, repeat2WarnMoves };
 }
 
-function evaluateBoard(board: string[][], side: Side): number {
+function evaluateBoardFast(b: Int8Array, sideNum: 1 | -1): number {
   let score = 0;
-  for (let r = 0; r < XIANGQI_ROWS; r++) {
-    for (let c = 0; c < XIANGQI_COLS; c++) {
-      const p = board[r][c];
-      if (!p) continue;
-      const s = pieceSide(p)!;
-      const t = p.toLowerCase();
-      let v = PIECE_VAL[t] ?? 0;
-      if (t === 'p') {
-        const crossed = s === 'red' ? r <= 4 : r >= 5;
-        if (crossed) v += 90;
-      }
-      if (t === 'n' || t === 'c' || t === 'r') {
-        v += (4 - Math.abs(4 - c)) * 8;
-      }
-      score += s === side ? v : -v;
+  for (let sq = 0; sq < BOARD_SIZE; sq++) {
+    const p = b[sq];
+    if (p === P_EMPTY) continue;
+    const pSide = p > 0 ? 1 : -1;
+    const t = p > 0 ? p : -p;
+    let v = TYPE_VAL[t];
+    const r = (sq / 9) | 0;
+    const c = sq - r * 9;
+    if (t === P_PAWN) {
+      const crossed = pSide === 1 ? r <= 4 : r >= 5;
+      if (crossed) v += 90;
+    } else if (t === P_KNIGHT || t === P_CANNON || t === P_ROOK) {
+      v += (4 - Math.abs(4 - c)) * 8;
     }
+    score += pSide === sideNum ? v : -v;
   }
   return score;
 }
@@ -759,6 +1245,8 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
 
   initState(): XiangqiState {
     const board = initialBoard();
+    const b = boardToInt8(board);
+    const flat = int8ToFlatString(b);
     return {
       board,
       activeSide: 'red',
@@ -766,7 +1254,8 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
       lastMove: null,
       inCheck: null,
       noCapturePlies: 0,
-      cycleBaseKey: boardPositionKey(board, 'red'),
+      cycleBaseBoard: flat,
+      cycleBaseKey: `${flat}|r`,
       cycleEntries: [],
       consecutiveChecks: { red: 0, blue: 0 },
       recentMoves: [],
@@ -779,7 +1268,8 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
   },
 
   getLegalActions(state: XiangqiState, side: Side): string[] {
-    return getAllLegalMoves(state.board, side);
+    const b = boardToInt8(state.board);
+    return getLegalMoveCodesCached(b, sideToNum(side));
   },
 
   serializeForLLM(state: XiangqiState, side: Side, legalActions: string[]): string {
@@ -797,9 +1287,13 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
 
     const indexed = legalActions
       .map((code, idx) => {
-        const parsed = parseMoveCode(code)!;
-        const piece = state.board[parsed[0]][parsed[1]];
-        const cap = state.board[parsed[2]][parsed[3]];
+        const sqs = parseMoveToSquares(code)!;
+        const r1 = (sqs[0] / 9) | 0;
+        const c1 = sqs[0] - r1 * 9;
+        const r2 = (sqs[1] / 9) | 0;
+        const c2 = sqs[1] - r2 * 9;
+        const piece = state.board[r1][c1];
+        const cap = state.board[r2][c2];
         const tag = losingMap.has(code)
           ? `![违例判负:${losingMap.get(code)}]`
           : drawMap.has(code)
@@ -885,21 +1379,36 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     const action = actions[side];
     if (!action) throw new Error(`Missing Xiangqi action for ${side}`);
     const normCode = action.trim().toLowerCase();
-    const parsed = parseMoveCode(normCode);
-    if (!parsed) throw new Error(`Invalid Xiangqi move: ${action}`);
-    const [r1, c1, r2, c2] = parsed;
+    const sqs = parseMoveToSquares(normCode);
+    if (!sqs) throw new Error(`Invalid Xiangqi move: ${action}`);
+    const [fromSq, toSq] = sqs;
 
-    const legal = getAllLegalMoves(state.board, side);
+    const sideNum = sideToNum(side);
+    const oppNum = (-sideNum) as 1 | -1;
+    const nextSide = oppositeSide(side);
+    const b = boardToInt8(state.board);
+
+    const legal = getLegalMoveCodesCached(b, sideNum);
     if (!legal.includes(normCode)) {
       throw new Error(`Illegal Xiangqi move ${action} for ${side}`);
     }
 
+    const r1 = (fromSq / 9) | 0;
+    const c1 = fromSq - r1 * 9;
+    const r2 = (toSq / 9) | 0;
+    const c2 = toSq - r2 * 9;
     const piece = state.board[r1][c1];
     const captured = state.board[r2][c2];
-    const nextBoard = applyRawMove(state.board, r1, c1, r2, c2);
-    const nextSide = oppositeSide(side);
-    const oppCheck = isInCheck(nextBoard, nextSide);
-    const oppMoves = getAllLegalMoves(nextBoard, nextSide);
+
+    const preFlat = state.cycleBaseBoard || int8ToFlatString(b);
+    const preKey = state.cycleBaseKey || `${preFlat}|${sideNum === 1 ? 'r' : 'b'}`;
+
+    // Apply move in-place on Int8Array
+    b[toSq] = b[fromSq];
+    b[fromSq] = P_EMPTY;
+
+    const oppCheck = isInCheckFast(b, oppNum);
+    const oppHasMove = hasAnyLegalMoveFast(b, oppNum);
     const moveCount = state.moveCount + 1;
 
     const prevConsec = state.consecutiveChecks ?? { red: 0, blue: 0 };
@@ -909,21 +1418,29 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     };
 
     let noCapturePlies = state.noCapturePlies ?? 0;
-    let cycleBaseKey = state.cycleBaseKey || boardPositionKey(state.board, side);
+    let cycleBaseBoard = preFlat;
+    let cycleBaseKey = preKey;
     let cycleEntries = state.cycleEntries ? [...state.cycleEntries] : [];
+    const nextFlat = int8ToFlatString(b);
+    const nextKey = `${nextFlat}|${oppNum === 1 ? 'r' : 'b'}`;
 
     if (captured !== '') {
       // 吃子后不可能再出现此前局面，重置重复循环历史与自然限着计数
       noCapturePlies = 0;
-      cycleBaseKey = boardPositionKey(nextBoard, nextSide);
+      cycleBaseBoard = nextFlat;
+      cycleBaseKey = nextKey;
       cycleEntries = [];
     } else {
       // 官方规则：将军着法不计入自然限着 60 回合无吃子
       if (!oppCheck) {
         noCapturePlies += 1;
       }
-      const entry = buildCycleEntry(state.board, nextBoard, side, normCode, r2, c2, oppCheck);
-      cycleEntries.push(entry);
+      cycleEntries.push({
+        key: nextKey,
+        side,
+        move: normCode,
+        check: oppCheck,
+      });
     }
 
     let winner: Side | 'draw' | null = null;
@@ -933,12 +1450,12 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     if (captured.toLowerCase() === 'k') {
       winner = side;
       winReason = '斩将夺帅';
-    } else if (oppMoves.length === 0) {
+    } else if (!oppHasMove) {
       winner = side;
       winReason = oppCheck ? '绝杀将死' : '困毙获胜';
     } else {
-      // 1. 重复局面与长将/长杀/长捉/一将一捉裁决（严格对齐中国象棋竞赛规则）
-      const rep = evaluateRepetition(cycleBaseKey, cycleEntries);
+      // 1. 惰性重复裁决：非重复着法 0 额外计算；仅重复 2/3 次时才分析循环窗口
+      const rep = evaluateRepetitionLazy(cycleBaseBoard, cycleBaseKey, cycleEntries);
       if (rep.winner) {
         winner = rep.winner;
         winReason = rep.reason ?? '三次重复裁决';
@@ -947,7 +1464,7 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
           ruleWarning = rep.warning;
         }
         // 2. 双方均无进攻子力直接判和
-        if (hasInsufficientMatingMaterial(nextBoard)) {
+        if (hasInsufficientMatingMaterialFast(b)) {
           winner = 'draw';
           winReason = '双方均无进攻子力判和';
         } else if (noCapturePlies >= NATURAL_LIMIT_PLIES) {
@@ -970,12 +1487,13 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     const recentMoves = [...(state.recentMoves ?? []), moveNote].slice(-12);
 
     const nextState: XiangqiState = {
-      board: nextBoard,
+      board: int8ToBoard2D(b),
       activeSide: nextSide,
       moveCount,
       lastMove: { from: [r1, c1], to: [r2, c2], piece, captured },
       inCheck: oppCheck ? nextSide : null,
       noCapturePlies,
+      cycleBaseBoard,
       cycleBaseKey,
       cycleEntries,
       consecutiveChecks,
@@ -1014,7 +1532,10 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
   },
 
   chooseDemoAction(state: XiangqiState, side: Side): BotDecision<string> {
-    const legal = getAllLegalMoves(state.board, side);
+    const sideNum = sideToNum(side);
+    const oppNum = (-sideNum) as 1 | -1;
+    const b = boardToInt8(state.board);
+    const legal = getLegalMoveCodesCached(b, sideNum);
     if (legal.length === 0) {
       return { action: '', thought: '无子可动。', taunt: '认输了。' };
     }
@@ -1023,44 +1544,50 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     const warn2Set = new Set(risks.repeat2WarnMoves.map((m) => m.code));
     const drawSet = new Set(risks.drawMoves.map((m) => m.code));
 
-    const opp = oppositeSide(side);
-    const myEvalNow = evaluateBoard(state.board, side);
+    const myEvalNow = evaluateBoardFast(b, sideNum);
     let bestCode = legal[0];
     let bestScore = -Infinity;
     let bestMeta = { captured: '', check: false, piece: '' };
 
-    for (const code of legal) {
-      const [r1, c1, r2, c2] = parseMoveCode(code)!;
-      const piece = state.board[r1][c1];
-      const captured = state.board[r2][c2];
-      const next = applyRawMove(state.board, r1, c1, r2, c2);
-      let sc = evaluateBoard(next, side);
+    for (let i = 0; i < legal.length; i++) {
+      const code = legal[i];
+      const [fromSq, toSq] = parseMoveToSquares(code)!;
+      const moved = b[fromSq];
+      const cap = b[toSq];
+      const movedType = moved > 0 ? moved : -moved;
+      const capType = cap > 0 ? cap : -cap;
 
-      // Strictly avoid losing by perpetual check / chase!
+      b[toSq] = moved;
+      b[fromSq] = P_EMPTY;
+
+      let sc = evaluateBoardFast(b, sideNum);
       if (losingSet.has(code)) sc -= 50000;
       else if (warn2Set.has(code)) sc -= 350;
       else if (drawSet.has(code) && myEvalNow > 50) sc -= 300;
 
-      if (captured) sc += (PIECE_VAL[captured.toLowerCase()] ?? 100) * 0.45;
-      const check = isInCheck(next, opp);
+      if (cap !== P_EMPTY) sc += TYPE_VAL[capType] * 0.45;
+      const check = isInCheckFast(b, oppNum);
       if (check) sc += 120;
 
-      // Avoid hanging the moved piece for free
-      const oppReplies = getAllLegalMoves(next, opp);
-      let recapturedPenalty = 0;
-      for (const reply of oppReplies) {
-        const [, , tr, tc] = parseMoveCode(reply)!;
-        if (tr === r2 && tc === c2) {
-          recapturedPenalty = Math.max(recapturedPenalty, (PIECE_VAL[piece.toLowerCase()] ?? 0) * 0.7);
-        }
+      // Fast O(1) recapture penalty check instead of generating all 40 opponent replies
+      const r2 = (toSq / 9) | 0;
+      const c2 = toSq - r2 * 9;
+      if (canLegallyCaptureSquareFast(b, oppNum, r2, c2)) {
+        sc -= TYPE_VAL[movedType] * 0.7;
       }
-      sc -= recapturedPenalty;
-      sc += Math.random() * 25;
 
+      b[fromSq] = moved;
+      b[toSq] = cap;
+
+      sc += Math.random() * 25;
       if (sc > bestScore) {
         bestScore = sc;
         bestCode = code;
-        bestMeta = { captured, check, piece };
+        bestMeta = {
+          captured: cap === P_EMPTY ? '' : CODE_TO_CHAR[cap],
+          check,
+          piece: CODE_TO_CHAR[moved],
+        };
       }
     }
 

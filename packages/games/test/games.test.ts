@@ -54,11 +54,13 @@ describe('Xiangqi Plugin', () => {
     const base = xiangqiPlugin.initState();
     const board = Array.from({ length: 10 }, () => Array<string>(9).fill(''));
     for (const [r, c, p] of pieces) board[r][c] = p;
-    const key = `${board.map((row) => row.map((cell) => cell || '.').join('')).join('/')}|${activeSide === 'red' ? 'r' : 'b'}`;
+    const flat = board.map((row) => row.map((cell) => cell || '.').join('')).join('');
+    const key = `${flat}|${activeSide === 'red' ? 'r' : 'b'}`;
     return {
       ...base,
       board,
       activeSide,
+      cycleBaseBoard: flat,
       cycleBaseKey: key,
       cycleEntries: [],
       noCapturePlies: 0,
@@ -181,6 +183,37 @@ describe('Xiangqi Plugin', () => {
     }
     expect(pawnWinner).toBe('draw');
     expect(pawnReason).toContain('不变作和');
+
+    // Chasing two UNRELATED static pieces (neither shared nor forced to flee) is NOT perpetual chase of same piece -> draw
+    let diffTargetState = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [4, 3, 'R'], // Red Rook at d5
+      [2, 3, 'n'], // Unprotected Blue Knight at d7 (only attacked when R is on col d)
+      [2, 8, 'c'], // Unprotected Blue Cannon at i7 (only attacked when R is on col i)
+      [0, 7, 'r'], // Blue Rook at h9 shuffling harmlessly h9<->g9
+    ]);
+    const cleanDiffSeq: ['red' | 'blue', string][] = [
+      ['red', 'd5i5'], // chases ONLY c@i7
+      ['blue', 'h9g9'], // unrelated blue rook move
+      ['red', 'i5d5'], // chases ONLY n@d7 (different piece!)
+      ['blue', 'g9h9'], // unrelated blue rook move
+    ];
+    let diffWinner: string | null = null;
+    let diffReason = '';
+    for (let rep = 0; rep < 2; rep++) {
+      for (const [s, mv] of cleanDiffSeq) {
+        const r = xiangqiPlugin.step(diffTargetState, { [s]: mv });
+        diffTargetState = r.nextState;
+        if (r.winner) {
+          diffWinner = r.winner;
+          diffReason = r.winReason ?? '';
+          break;
+        }
+      }
+    }
+    expect(diffWinner).toBe('draw');
+    expect(diffReason).toContain('不变作和');
   });
 
   it('draws on 3-fold idle loop, insufficient mating material, and 60-round no-capture natural limit (excluding checks)', () => {
