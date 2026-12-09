@@ -86,6 +86,8 @@ export function buildSpectatorBoardSummary(
       moveCount?: number;
       lastMove?: { from: [number, number]; to: [number, number]; piece: string; captured: string } | null;
       inCheck?: string | null;
+      noCapturePlies?: number;
+      ruleWarning?: string | null;
     };
     const board = s.board ?? [];
     let lastStr = '无';
@@ -98,7 +100,8 @@ export function buildSpectatorBoardSummary(
     }
     const lines = board.map((row, r) => `${9 - r} ${row.map((p) => (p === '' ? '.' : p)).join(' ')}`);
     return [
-      `中国象棋(大写=红方,小写=蓝方) | 回合步数:${s.moveCount ?? 0} | 最新走法:${lastStr} | 将军:${s.inCheck ?? '无'}`,
+      `中国象棋(大写=红方,小写=蓝方) | 回合步数:${s.moveCount ?? 0} | 无吃子步:${s.noCapturePlies ?? 0}/120 | 最新走法:${lastStr} | 将军:${s.inCheck ?? '无'}`,
+      ...(s.ruleWarning ? [`【裁判提醒】${s.ruleWarning}`] : []),
       '  a b c d e f g h i',
       ...lines.slice(0, 5),
       '  --- 楚河 / 汉界 ---',

@@ -158,6 +158,19 @@ export const XiangqiCanvas: React.FC<Props> = ({ state, compact = false }) => {
         }
       }
     }
+
+    // Referee alert strip on board when repetition / perpetual-check warning is active
+    if (!compact && state.ruleWarning) {
+      const barH = 22;
+      ctx.fillStyle = 'rgba(184, 50, 40, 0.92)';
+      ctx.fillRect(0, 0, width, barH);
+      ctx.fillStyle = '#fff9e6';
+      ctx.font = 'bold 11px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const label = state.ruleWarning.length > 34 ? `${state.ruleWarning.slice(0, 33)}…` : state.ruleWarning;
+      ctx.fillText(label, width / 2, barH / 2 + 0.5);
+    }
   }, [state, compact, width, height]);
 
   return (

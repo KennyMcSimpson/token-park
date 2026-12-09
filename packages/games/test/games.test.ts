@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gomokuPlugin, xiangqiPlugin, kofPlugin, tankPlugin } from '../src/index.js';
+import { gomokuPlugin, xiangqiPlugin, kofPlugin, tankPlugin, type XiangqiState } from '../src/index.js';
 
 describe('Gomoku Plugin', () => {
   it('detects 5-in-a-row win cleanly', () => {
@@ -48,6 +48,199 @@ describe('Xiangqi Plugin', () => {
       if (res.winner) break;
     }
     expect(state.moveCount).toBeGreaterThan(0);
+  });
+
+  function makeCustomXiangqi(pieces: [number, number, string][], activeSide: 'red' | 'blue' = 'red'): XiangqiState {
+    const base = xiangqiPlugin.initState();
+    const board = Array.from({ length: 10 }, () => Array<string>(9).fill(''));
+    for (const [r, c, p] of pieces) board[r][c] = p;
+    const key = `${board.map((row) => row.map((cell) => cell || '.').join('')).join('/')}|${activeSide === 'red' ? 'r' : 'b'}`;
+    return {
+      ...base,
+      board,
+      activeSide,
+      cycleBaseKey: key,
+      cycleEntries: [],
+      noCapturePlies: 0,
+      consecutiveChecks: { red: 0, blue: 0 },
+      recentMoves: [],
+      ruleWarning: null,
+    };
+  }
+
+  it('warns the agent before perpetual check (长将) and adjudicates loss on 3rd repetition', () => {
+    // Blue king at e9 (0,4), Red king at d0 (9,3), Red rook at a8 (1,0), Blue pawn at i6 (3,8) to avoid insufficient material
+    let state = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [1, 0, 'R'],
+      [3, 8, 'p'],
+    ]);
+
+    // Cycle 1: Red checks a8a9 -> Blue evades e9e8 -> Red checks a9a8 -> Blue evades e8e9 (2nd occurrence!)
+    const cycleMoves: ['red' | 'blue', string][] = [
+      ['red', 'a8a9'],
+      ['blue', 'e9e8'],
+      ['red', 'a9a8'],
+      ['blue', 'e8e9'],
+    ];
+
+    for (const [s, mv] of cycleMoves) {
+      const res = xiangqiPlugin.step(state, { [s]: mv });
+      expect(res.winner).toBeNull();
+      state = res.nextState;
+    }
+
+    // After 1st full cycle (2nd occurrence): explicit referee warning is active
+    expect(state.ruleWarning).toContain('长将');
+    const legalAfter1 = xiangqiPlugin.getLegalActions(state, 'red');
+    const promptAfter1 = xiangqiPlugin.serializeForLLM(state, 'red', legalAfter1);
+    expect(promptAfter1).toContain('a8a9');
+    expect(promptAfter1).toContain('长将');
+
+    // Cycle 2: Red checks a8a9 -> Blue evades e9e8 -> BEFORE Red plays a9a8, prompt explicitly flags a9a8 as losing move!
+    state = xiangqiPlugin.step(state, { red: 'a8a9' }).nextState;
+    state = xiangqiPlugin.step(state, { blue: 'e9e8' }).nextState;
+    const legalBeforeLose = xiangqiPlugin.getLegalActions(state, 'red');
+    const promptBeforeLose = xiangqiPlugin.serializeForLLM(state, 'red', legalBeforeLose);
+    expect(promptBeforeLose).toContain('严重警告 - 必须变着');
+    expect(promptBeforeLose).toContain('a9a8');
+
+    // If Red insists on checking and Blue evades back, 3rd repetition rules Red loses by 长将!
+    state = xiangqiPlugin.step(state, { red: 'a9a8' }).nextState;
+    const finalRes = xiangqiPlugin.step(state, { blue: 'e8e9' });
+    expect(finalRes.winner).toBe('blue');
+    expect(finalRes.winReason).toContain('红方长将违例判负');
+  });
+
+  it('adjudicates perpetual chase (长捉) as violation loss for Rook, but allows Pawn chase as draw', () => {
+    // Red Rook at b5 (4,1) chases unprotected Blue Cannon at b7 (2,1) & c7 (2,2) back and forth
+    let state = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [4, 1, 'R'],
+      [2, 2, 'c'],
+    ]);
+
+    // Cycle: Red b5c5 (chases c@c7) -> Blue c7b7 (flees) -> Red c5b5 (chases c@b7) -> Blue b7c7 (flees)
+    const seq: ['red' | 'blue', string][] = [
+      ['red', 'b5c5'],
+      ['blue', 'c7b7'],
+      ['red', 'c5b5'],
+      ['blue', 'b7c7'],
+    ];
+
+    // 1st cycle -> warning
+    for (const [s, mv] of seq) {
+      const r = xiangqiPlugin.step(state, { [s]: mv });
+      expect(r.winner).toBeNull();
+      state = r.nextState;
+    }
+    expect(state.ruleWarning).toContain('长捉');
+
+    // 2nd cycle -> Red loses by 长捉违例判负
+    let finalWinner: string | null = null;
+    let finalReason = '';
+    for (const [s, mv] of seq) {
+      const r = xiangqiPlugin.step(state, { [s]: mv });
+      state = r.nextState;
+      if (r.winner) {
+        finalWinner = r.winner;
+        finalReason = r.winReason ?? '';
+        break;
+      }
+    }
+    expect(finalWinner).toBe('blue');
+    expect(finalReason).toContain('红方长捉违例判负');
+
+    // Pawn chase (兵卒允许长捉 -> 不变作和): Red crossed pawn at c6 (3,2) chasing unprotected Blue Cannon at c7 (2,2) / b7 (2,1)
+    let pawnState = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [3, 1, 'P'],
+      [2, 2, 'c'],
+    ]);
+    const pawnSeq: ['red' | 'blue', string][] = [
+      ['red', 'b6c6'],
+      ['blue', 'c7b7'],
+      ['red', 'c6b6'],
+      ['blue', 'b7c7'],
+    ];
+    let pawnWinner: string | null = null;
+    let pawnReason = '';
+    for (let rep = 0; rep < 2; rep++) {
+      for (const [s, mv] of pawnSeq) {
+        const r = xiangqiPlugin.step(pawnState, { [s]: mv });
+        pawnState = r.nextState;
+        if (r.winner) {
+          pawnWinner = r.winner;
+          pawnReason = r.winReason ?? '';
+          break;
+        }
+      }
+    }
+    expect(pawnWinner).toBe('draw');
+    expect(pawnReason).toContain('不变作和');
+  });
+
+  it('draws on 3-fold idle loop, insufficient mating material, and 60-round no-capture natural limit (excluding checks)', () => {
+    // 1. 3-fold idle loop -> 不变作和
+    let idleState = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [9, 0, 'R'],
+      [0, 8, 'r'],
+    ]);
+    const idleSeq: ['red' | 'blue', string][] = [
+      ['red', 'a0a1'],
+      ['blue', 'i9i8'],
+      ['red', 'a1a0'],
+      ['blue', 'i8i9'],
+    ];
+    let idleWinner: string | null = null;
+    let idleReason = '';
+    for (let rep = 0; rep < 2; rep++) {
+      for (const [s, mv] of idleSeq) {
+        const r = xiangqiPlugin.step(idleState, { [s]: mv });
+        idleState = r.nextState;
+        if (r.winner) {
+          idleWinner = r.winner;
+          idleReason = r.winReason ?? '';
+          break;
+        }
+      }
+    }
+    expect(idleWinner).toBe('draw');
+    expect(idleReason).toContain('不变作和');
+
+    // 2. Insufficient mating material (only kings + advisors) -> 双方均无进攻子力判和
+    const insuffState = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [0, 3, 'a'],
+      [9, 3, 'K'],
+      [9, 5, 'A'],
+    ]);
+    const insuffRes = xiangqiPlugin.step(insuffState, { red: 'f0e1' });
+    expect(insuffRes.winner).toBe('draw');
+    expect(insuffRes.winReason).toContain('无进攻子力');
+
+    // 3. Natural limit: check moves do NOT increment noCapturePlies; 120th non-capture non-check ply draws
+    const limitState = makeCustomXiangqi([
+      [0, 4, 'k'],
+      [9, 3, 'K'],
+      [1, 0, 'R'],
+      [0, 8, 'r'],
+    ]);
+    limitState.noCapturePlies = 119;
+    // Check move must NOT trigger natural limit draw
+    const checkRes = xiangqiPlugin.step(limitState, { red: 'a8a9' });
+    expect(checkRes.winner).toBeNull();
+    expect(checkRes.nextState.noCapturePlies).toBe(119);
+
+    // Non-check quiet move triggers 120-ply (60-round) natural limit draw
+    const quietRes = xiangqiPlugin.step(limitState, { red: 'a8a7' });
+    expect(quietRes.winner).toBe('draw');
+    expect(quietRes.winReason).toContain('自然限着');
   });
 });
 

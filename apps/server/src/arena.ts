@@ -836,6 +836,18 @@ export class ArenaRoom {
           this.boardState = stepRes.nextState;
           this.lastEvents = stepRes.events;
           this.turn += 1;
+          for (const evt of stepRes.events) {
+            if (evt.type === 'rule_warning' && typeof evt.payload?.warning === 'string') {
+              this.pushCommentary({
+                side: 'system',
+                speaker: '象棋裁判',
+                avatar: 'star',
+                taunt: evt.payload.warning,
+                turn: this.turn,
+                tokens: 0,
+              });
+            }
+          }
           if (stepRes.winner) {
             this.winner = stepRes.winner;
             this.winReason = stepRes.winReason ?? '对局结束';

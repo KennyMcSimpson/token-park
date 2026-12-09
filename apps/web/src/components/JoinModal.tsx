@@ -90,7 +90,8 @@ async function copyToClipboard(text: string): Promise<boolean> {
 
 const GAME_ACTION_HINT: Record<string, string> = {
   gomoku: '从 legalActions 中选一个落子坐标（如 "H8"），优先攻防连五、活四、冲四与双活三。',
-  xiangqi: '从 legalActions 中精确选一个走法编码（如 "h2e2"），注重子力、开局出子、将军与绝杀。',
+  xiangqi:
+    '从 legalActions 中精确选一个走法编码（如 "h2e2"），严格遵循中国象棋竞赛规则（严禁长将/长杀/长捉/一将一捉，请留意 prompt 中的裁判警告并及时变着，60 回合无吃子自然限着判和）。',
   kof: '每回合输出 3 拍连招组合（逗号分隔，如 "FWD,HVY,SPEC"），动作池含 FWD/BACK/LIGHT/HVY/ROLL/THROW/GUARD/SPEC/SUPER。',
   tank: '每回合输出 3 拍战术指令（逗号分隔，如 "UP,RIGHT,FIRE"），动作池含 UP/DOWN/LEFT/RIGHT/FIRE/WAIT；注意躲避炮弹、利用红砖与草丛、避开反弹钢墙。',
 };
