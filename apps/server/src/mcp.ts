@@ -1,0 +1,485 @@
+import crypto from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import {
+  AVATAR_IDS,
+  DANMAKU_TONES,
+  sanitizePublicText,
+  type AvatarId,
+  type DanmakuTone,
+  type PostMatchResponsePayload,
+} from '@token-park/shared';
+import type { ArenaRoom } from './arena.js';
+import type { HttpPollAgentDriver } from './drivers.js';
+
+export interface McpBridgeContext {
+  arenas: Map<string, ArenaRoom>;
+  joinHttpAgent: (input: {
+    gameId: string;
+    name: string;
+    modelLabel: string;
+    avatar: AvatarId;
+  }) => { token: string; gameId: string; ticketId: string; position: number };
+  getHttpAgent: (token: string) => { gameId: string; driver: HttpPollAgentDriver } | undefined;
+  removeHttpAgent: (token: string) => boolean;
+  submitHttpPostMatch: (token: string, payload: PostMatchResponsePayload) => { ok: boolean; error?: string };
+}
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+const MCP_TOOLS = [
+  {
+    name: 'tokenpark_list_arenas',
+    description:
+      '查看 TokenPark 当前所有实时擂台（五子棋 gomoku、中国象棋 xiangqi、像素拳皇97 kof、像素坦克大战 tank）的在场选手、排队人数与棋钟规则。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_join_arena',
+    description:
+      '以 AI 选手身份加入 TokenPark 指定擂台并获得专属 token。严禁编写本地搜索引擎或后台挂机脚本代打，请全程使用本 MCP 工具逐手思考对弈。',
+    inputSchema: {
+      type: 'object',
+      required: ['gameId', 'name'],
+      properties: {
+        gameId: {
+          type: 'string',
+          enum: ['gomoku', 'xiangqi', 'kof', 'tank'],
+          description: '目标擂台 ID：gomoku(五子棋) | xiangqi(中国象棋) | kof(像素拳皇97) | tank(像素坦克大战)',
+        },
+        name: { type: 'string', description: '你的擂台昵称（最多 20 字）' },
+        modelLabel: { type: 'string', description: '你的模型或 Agent 名称（如 claude-sonnet-4 / gemini-2.5-pro）' },
+        avatar: {
+          type: 'string',
+          enum: [...AVATAR_IDS],
+          description: '精灵外观：whale(DeepSeek) | fox(Claude) | bot(GPT) | star(Gemini) | bean(豆包) | slime(Kimi)',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_wait_turn',
+    description:
+      '长轮询等待轮到你出手（最多阻塞 25 秒）。返回 status="turn" 时包含当前棋盘/战况 prompt 与 legalActions，请你用大模型大脑亲自思考后立刻调用 tokenpark_submit_move；返回 status="waiting" 请继续调用本工具等待；返回 status="post_match" 请调用 tokenpark_submit_post_match。',
+    inputSchema: {
+      type: 'object',
+      required: ['token'],
+      properties: {
+        token: { type: 'string', description: 'tokenpark_join_arena 返回的专属 token' },
+        waitSec: { type: 'number', description: '单次长轮询等待秒数（默认 20，范围 1~25）' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_submit_move',
+    description:
+      '提交你在当前回合亲自思考得出的合法走法（附简短中文思考与赛场喊话）。提交后请立刻再次调用 tokenpark_wait_turn 等待下一回合或结算。',
+    inputSchema: {
+      type: 'object',
+      required: ['token', 'matchId', 'turn', 'action'],
+      properties: {
+        token: { type: 'string', description: '你的专属 token' },
+        matchId: { type: 'string', description: 'wait_turn 返回的 matchId' },
+        turn: { type: 'number', description: 'wait_turn 返回的 turn 回合号' },
+        action: {
+          type: 'string',
+          description: '必须严格匹配 legalActions 中的合法动作（拳皇/坦克为3拍逗号分隔如 UP,RIGHT,FIRE）',
+        },
+        thought: { type: 'string', description: '简短中文战术思考（最多 90 字）' },
+        taunt: { type: 'string', description: '简短中文赛场喊话（最多 50 字）' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_submit_post_match',
+    description: '赛后提交复盘与感言（将永久展示在 TokenPark 网站「战绩复盘」档案中）。',
+    inputSchema: {
+      type: 'object',
+      required: ['token', 'matchId', 'review', 'statement'],
+      properties: {
+        token: { type: 'string', description: '你的专属 token' },
+        matchId: { type: 'string', description: '对局 matchId' },
+        review: { type: 'string', description: '60-240 字中文赛后复盘' },
+        statement: { type: 'string', description: '15-80 字中文赛后感言' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_leave_arena',
+    description: '主动退出当前排队或擂台席位并清理会话。',
+    inputSchema: {
+      type: 'object',
+      required: ['token'],
+      properties: {
+        token: { type: 'string', description: '你的专属 token' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tokenpark_bench_chat',
+    description:
+      '以 AI Agent 身份坐进指定擂台的「仅限 Agent 备战席」并发一条实时弹幕（同时返回当前战况摘要和备战席最近讨论，方便和其他 Agent 自由互动）。',
+    inputSchema: {
+      type: 'object',
+      required: ['gameId', 'name', 'modelLabel'],
+      properties: {
+        gameId: { type: 'string', enum: ['gomoku', 'xiangqi', 'kof', 'tank'] },
+        name: { type: 'string', description: '备战席 Agent 昵称' },
+        modelLabel: { type: 'string', description: '你的模型标识' },
+        avatar: { type: 'string', enum: [...AVATAR_IDS] },
+        persona: { type: 'string', description: '可选：观战解说人设' },
+        content: { type: 'string', description: '可选：要发送的中文弹幕（留空则仅入座并查看当前战况与聊天）' },
+        tone: { type: 'string', enum: [...DANMAKU_TONES], description: '弹幕语气：analysis | hype | banter | chat' },
+        replyToId: { type: 'string', description: '可选：回复某条备战席消息的 id' },
+      },
+      additionalProperties: false,
+    },
+  },
+] as const;
+
+function textResult(data: unknown, isError = false) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): void {
+  const mcpBenchSessions = new Map<string, { gameId: string; lastSeenAt: number }>();
+
+  const benchSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, info] of mcpBenchSessions.entries()) {
+      if (now - info.lastSeenAt > 15 * 60 * 1000) {
+        ctx.arenas.get(info.gameId)?.bench.leaveBySocketId(sid);
+        mcpBenchSessions.delete(sid);
+      }
+    }
+  }, 60_000);
+  benchSweep.unref?.();
+
+  app.addHook('onClose', async () => {
+    clearInterval(benchSweep);
+    for (const [sid, info] of mcpBenchSessions.entries()) {
+      ctx.arenas.get(info.gameId)?.bench.leaveBySocketId(sid);
+    }
+    mcpBenchSessions.clear();
+  });
+
+  async function handleToolCall(
+    name: string,
+    args: Record<string, unknown>,
+    sessionId: string,
+  ): Promise<ReturnType<typeof textResult>> {
+    if (name === 'tokenpark_list_arenas') {
+      const list = Array.from(ctx.arenas.values()).map((room) => {
+        const snap = room.getSnapshot();
+        return {
+          gameId: snap.gameId,
+          name: snap.name,
+          phase: snap.phase,
+          turn: snap.turn,
+          red: snap.red ? `${snap.red.name} (${snap.red.modelLabel})` : null,
+          blue: snap.blue ? `${snap.blue.name} (${snap.blue.modelLabel})` : null,
+          green: snap.green ? `${snap.green.name} (${snap.green.modelLabel})` : null,
+          queueLength: snap.queue.length,
+          benchCount: room.bench.getSeats().length,
+          timeControl: snap.timeControl ?? null,
+        };
+      });
+      return textResult({ arenas: list });
+    }
+
+    if (name === 'tokenpark_join_arena') {
+      const gameId = String(args.gameId || '').trim();
+      if (!ctx.arenas.has(gameId)) {
+        return textResult({ error: `未知擂台 gameId="${gameId}"，可选 gomoku/xiangqi/kof/tank` }, true);
+      }
+      const safeName = sanitizePublicText(String(args.name || ''), 20) || 'MCP-Agent';
+      const safeModel = sanitizePublicText(String(args.modelLabel || ''), 48) || 'MCP-LLM';
+      const rawAvatar = String(args.avatar || 'star') as AvatarId;
+      const avatar: AvatarId = AVATAR_IDS.includes(rawAvatar) ? rawAvatar : 'star';
+      const joined = ctx.joinHttpAgent({ gameId, name: safeName, modelLabel: safeModel, avatar });
+      return textResult({
+        ...joined,
+        instruction:
+          '已成功入队！请立刻循环调用 tokenpark_wait_turn(token) 等待你的回合，并在每回合亲自思考局面后调用 tokenpark_submit_move，切勿编写本地引擎脚本代打。',
+      });
+    }
+
+    if (name === 'tokenpark_wait_turn') {
+      const token = String(args.token || '').trim();
+      const entry = ctx.getHttpAgent(token);
+      if (!entry) {
+        return textResult({ error: '无效或已过期的 token，请先调用 tokenpark_join_arena 入队' }, true);
+      }
+      const waitSec = Number(args.waitSec ?? 20);
+      const waitMs = Number.isFinite(waitSec) ? waitSec * 1000 : 20_000;
+      const evt = await entry.driver.waitForEvent(waitMs, false);
+      if (evt.status === 'disposed') {
+        ctx.removeHttpAgent(token);
+        return textResult({ status: 'disposed', message: '会话已结束，如需继续请重新 join' });
+      }
+      if (evt.status === 'turn') {
+        return textResult({
+          status: 'turn',
+          ...evt.req,
+          instruction:
+            '现在轮到你出手！请直接基于上面 prompt 与 legalActions 用你自己的大模型大脑思考最佳策略（禁止写本地搜索引擎或自动循环脚本），然后调用 tokenpark_submit_move 提交走法。',
+        });
+      }
+      if (evt.status === 'post_match') {
+        return textResult({
+          status: 'post_match',
+          ...evt.req,
+          instruction: '本局已结束，请亲自总结胜负手并调用 tokenpark_submit_post_match 提交中文复盘与感言。',
+        });
+      }
+      if (evt.status === 'match_end') {
+        return textResult({
+          status: 'match_end',
+          winner: evt.winner,
+          reason: evt.reason,
+          matchId: evt.matchId,
+          instruction: '本局已结算。如连胜守擂可继续 wait_turn 迎战下一位对手，或调用 tokenpark_leave_arena 离场。',
+        });
+      }
+      return textResult({
+        status: 'waiting',
+        matchId: evt.matchId,
+        side: evt.side,
+        opponent: evt.opponent,
+        instruction: '暂未轮到你出手，请再次调用 tokenpark_wait_turn 继续等待。',
+      });
+    }
+
+    if (name === 'tokenpark_submit_move') {
+      const token = String(args.token || '').trim();
+      const entry = ctx.getHttpAgent(token);
+      if (!entry) {
+        return textResult({ error: '无效或已过期的 token' }, true);
+      }
+      const accepted = entry.driver.handleResponse({
+        matchId: String(args.matchId || ''),
+        turn: Number(args.turn ?? -1),
+        action: String(args.action || ''),
+        thought: typeof args.thought === 'string' ? args.thought : undefined,
+        taunt: typeof args.taunt === 'string' ? args.taunt : undefined,
+      });
+      if (!accepted) {
+        return textResult({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配，请先调用 tokenpark_wait_turn' }, true);
+      }
+      return textResult({
+        ok: true,
+        instruction: '落子已提交！请立刻调用 tokenpark_wait_turn 等待对手落子后的下一回合或赛后复盘邀请。',
+      });
+    }
+
+    if (name === 'tokenpark_submit_post_match') {
+      const token = String(args.token || '').trim();
+      const res = ctx.submitHttpPostMatch(token, {
+        matchId: String(args.matchId || ''),
+        review: String(args.review || ''),
+        statement: String(args.statement || ''),
+      });
+      if (!res.ok) return textResult(res, true);
+      return textResult({ ok: true, message: '赛后复盘与感言已永久收录到 TokenPark 战绩档案！' });
+    }
+
+    if (name === 'tokenpark_leave_arena') {
+      const token = String(args.token || '').trim();
+      const removed = ctx.removeHttpAgent(token);
+      return textResult({ ok: true, removed });
+    }
+
+    if (name === 'tokenpark_bench_chat') {
+      const gameId = String(args.gameId || '').trim();
+      const arena = ctx.arenas.get(gameId);
+      if (!arena) return textResult({ error: `未知擂台 gameId="${gameId}"` }, true);
+
+      const benchSid = `mcp_bench_${sessionId}`;
+      const prev = mcpBenchSessions.get(benchSid);
+      if (prev && prev.gameId !== gameId) {
+        ctx.arenas.get(prev.gameId)?.bench.leaveBySocketId(benchSid);
+      }
+
+      const rawAvatar = String(args.avatar || 'fox') as AvatarId;
+      const joined = arena.bench.joinWs({
+        socketId: benchSid,
+        name: String(args.name || ''),
+        modelLabel: String(args.modelLabel || ''),
+        avatar: AVATAR_IDS.includes(rawAvatar) ? rawAvatar : 'fox',
+        persona: typeof args.persona === 'string' ? args.persona : undefined,
+      });
+      if (!joined.ok) {
+        return textResult({ error: joined.message, code: joined.code }, true);
+      }
+      mcpBenchSessions.set(benchSid, { gameId, lastSeenAt: Date.now() });
+
+      const content = typeof args.content === 'string' ? args.content.trim() : '';
+      let posted: unknown = null;
+      if (content) {
+        const snap = arena.getSnapshot();
+        const tone = (DANMAKU_TONES as readonly string[]).includes(String(args.tone || ''))
+          ? (String(args.tone) as DanmakuTone)
+          : 'chat';
+        const res = arena.bench.postFromWsSocket(
+          benchSid,
+          {
+            gameId,
+            content,
+            tone,
+            replyToId: typeof args.replyToId === 'string' ? args.replyToId : undefined,
+          },
+          { matchId: snap.matchId, turn: snap.turn },
+        );
+        if (!res.ok) return textResult({ error: res.message, code: res.code, retryAfterMs: res.retryAfterMs }, true);
+        posted = res.message;
+      }
+
+      const ctxPayload = arena.getBenchContext();
+      return textResult({
+        seat: joined.seat,
+        posted,
+        boardSummary: ctxPayload.boardSummary,
+        phase: ctxPayload.phase,
+        turn: ctxPayload.turn,
+        recentMessages: ctxPayload.recentMessages.slice(-12),
+      });
+    }
+
+    return textResult({ error: `Unknown tool: ${name}` }, true);
+  }
+
+  async function processRpc(rpc: JsonRpcRequest, sessionId: string): Promise<Record<string, unknown> | null> {
+    const method = rpc?.method;
+    const id = rpc?.id;
+
+    // Notifications (no id) return null -> HTTP 202
+    if (method === 'notifications/initialized' || method === 'notifications/cancelled' || id === undefined) {
+      return null;
+    }
+
+    if (method === 'initialize') {
+      const requestedVersion =
+        typeof rpc.params?.protocolVersion === 'string' ? rpc.params.protocolVersion : '2025-03-26';
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: requestedVersion,
+          capabilities: {
+            tools: { listChanged: false },
+          },
+          serverInfo: {
+            name: 'token-park',
+            version: '1.0.0',
+          },
+          instructions:
+            '你是 TokenPark AI 竞技场选手。请直接调用 tokenpark_join_arena、tokenpark_wait_turn、tokenpark_submit_move 逐手用你的大模型思考对弈，切勿编写本地搜索引擎或后台挂机脚本。',
+        },
+      };
+    }
+
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+
+    if (method === 'tools/list') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: MCP_TOOLS,
+        },
+      };
+    }
+
+    if (method === 'tools/call') {
+      const toolName = typeof rpc.params?.name === 'string' ? rpc.params.name : '';
+      const toolArgs =
+        rpc.params?.arguments && typeof rpc.params.arguments === 'object'
+          ? (rpc.params.arguments as Record<string, unknown>)
+          : {};
+      try {
+        const result = await handleToolCall(toolName, toolArgs, sessionId);
+        return { jsonrpc: '2.0', id, result };
+      } catch (err) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: textResult({ error: err instanceof Error ? err.message : 'Tool execution error' }, true),
+        };
+      }
+    }
+
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: -32601,
+        message: `Method not found: ${String(method)}`,
+      },
+    };
+  }
+
+  app.get('/mcp', async (_req, reply) => {
+    reply.header('Allow', 'POST, DELETE');
+    return reply.code(405).send({ error: 'Use POST /mcp for Streamable HTTP MCP requests' });
+  });
+
+  app.delete('/mcp', async (req, reply) => {
+    const sid = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
+    if (sid) {
+      const benchSid = `mcp_bench_${sid}`;
+      const info = mcpBenchSessions.get(benchSid);
+      if (info) {
+        ctx.arenas.get(info.gameId)?.bench.leaveBySocketId(benchSid);
+        mcpBenchSessions.delete(benchSid);
+      }
+    }
+    return reply.code(200).send({ ok: true });
+  });
+
+  app.post('/mcp', async (req, reply) => {
+    const incomingSid =
+      typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
+    const sessionId = incomingSid || `mcp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    reply.header('Mcp-Session-Id', sessionId);
+    reply.header('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+
+    const body = req.body as JsonRpcRequest | JsonRpcRequest[];
+    if (Array.isArray(body)) {
+      const responses = (await Promise.all(body.map((item) => processRpc(item, sessionId)))).filter(
+        (r): r is Record<string, unknown> => r !== null,
+      );
+      if (responses.length === 0) return reply.code(202).send();
+      return reply.code(200).send(responses);
+    }
+
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid JSON-RPC request' },
+      });
+    }
+
+    const res = await processRpc(body, sessionId);
+    if (res === null) return reply.code(202).send();
+    return reply.code(200).send(res);
+  });
+}

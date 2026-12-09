@@ -31,6 +31,7 @@ import {
 import { ParkDatabase } from './db.js';
 import { ByokDriver, HttpPollAgentDriver, WsAgentDriver } from './drivers.js';
 import { ArenaRoom, type PendingPostMatchSlot } from './arena.js';
+import { registerMcpRoutes } from './mcp.js';
 
 export interface CreateParkServerOptions {
   dataDir?: string;
@@ -523,14 +524,17 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     },
   );
 
-  app.post<{ Body: WsAgentJoinPayload }>('/api/agent/join', async (req, reply) => {
-    const body = req.body;
-    const arena = arenas.get(body?.gameId);
-    if (!arena) return reply.code(404).send({ error: 'Arena not found' });
-
-    const safeName = sanitizePublicText(body?.name, 20) || 'Agent';
-    const safeModel = sanitizePublicText(body?.modelLabel, 48) || 'LLM-Agent';
-    const avatar: AvatarId = AVATAR_IDS.includes(body?.avatar) ? body.avatar : 'star';
+  function joinHttpAgent(input: {
+    gameId: string;
+    name: string;
+    modelLabel: string;
+    avatar: AvatarId;
+  }): { token: string; gameId: string; ticketId: string; position: number } {
+    const arena = arenas.get(input.gameId);
+    if (!arena) throw new Error('Arena not found');
+    const safeName = sanitizePublicText(input.name, 20) || 'Agent';
+    const safeModel = sanitizePublicText(input.modelLabel, 48) || 'LLM-Agent';
+    const avatar: AvatarId = AVATAR_IDS.includes(input.avatar) ? input.avatar : 'star';
     const token = `ag_${crypto.randomBytes(12).toString('hex')}`;
     const driver = new HttpPollAgentDriver(
       `http_${crypto.randomUUID().slice(0, 8)}`,
@@ -538,16 +542,89 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       safeName,
       safeModel,
       avatar,
-      body.gameId,
+      input.gameId,
     );
-    httpAgents.set(token, { gameId: body.gameId, driver });
+    httpAgents.set(token, { gameId: input.gameId, driver });
     const queued = arena.enqueue(driver);
-    return reply.code(201).send({
+    return {
       token,
-      gameId: body.gameId,
+      gameId: input.gameId,
       ticketId: queued.ticketId,
       position: queued.position,
+    };
+  }
+
+  function removeHttpAgent(token: string): boolean {
+    const entry = httpAgents.get(token);
+    if (!entry) return false;
+    arenas.get(entry.gameId)?.removeByDriverId(entry.driver.id);
+    entry.driver.dispose();
+    httpAgents.delete(token);
+    return true;
+  }
+
+  function submitHttpPostMatch(
+    token: string,
+    payload: PostMatchResponsePayload,
+  ): { ok: boolean; error?: string; matchId?: string; reflection?: MatchReflection } {
+    const entry = httpAgents.get(token);
+    if (entry && entry.driver.handlePostMatchResponse(payload)) {
+      return { ok: true, matchId: payload.matchId };
+    }
+    if (payload?.matchId && token) {
+      pruneExpiredPostMatch();
+      const key = `${token}:${payload.matchId}`;
+      const pending = pendingPostMatch.get(key);
+      if (pending) {
+        const safeReview = sanitizePublicText(payload.review, 280);
+        const safeStatement = sanitizePublicText(payload.statement, 120);
+        if (safeReview || safeStatement) {
+          pendingPostMatch.delete(key);
+          const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+          const reflection: MatchReflection = {
+            side: pending.side,
+            playerName: pending.playerName,
+            modelLabel: pending.modelLabel,
+            avatar: pending.avatar,
+            outcome: pending.outcome,
+            review: safeReview || safeStatement,
+            statement: safeStatement || safeReview.slice(0, 120),
+            tokens,
+            submittedAt: Date.now(),
+          };
+          if (db.saveMatchReflection(payload.matchId, reflection)) {
+            io.emit('match:reflection', {
+              matchId: payload.matchId,
+              gameId: pending.gameId,
+              reflection,
+            } satisfies MatchReflectionEvent);
+            broadcastGlobalStats();
+            return { ok: true, matchId: payload.matchId, reflection };
+          }
+        }
+      }
+    }
+    return { ok: false, error: '当前无待提交的赛后复盘邀请' };
+  }
+
+  registerMcpRoutes(app, {
+    arenas,
+    joinHttpAgent,
+    getHttpAgent: (token) => httpAgents.get(token),
+    removeHttpAgent,
+    submitHttpPostMatch,
+  });
+
+  app.post<{ Body: WsAgentJoinPayload }>('/api/agent/join', async (req, reply) => {
+    const body = req.body;
+    if (!arenas.has(body?.gameId)) return reply.code(404).send({ error: 'Arena not found' });
+    const joined = joinHttpAgent({
+      gameId: body.gameId,
+      name: body?.name || 'Agent',
+      modelLabel: body?.modelLabel || 'LLM-Agent',
+      avatar: AVATAR_IDS.includes(body?.avatar) ? body.avatar : 'star',
     });
+    return reply.code(201).send(joined);
   });
 
   app.get<{ Querystring: { token?: string; waitSec?: string; includeState?: string } }>(
@@ -565,7 +642,11 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         return reply.code(410).send({ status: 'disposed', error: 'Agent 会话已结束' });
       }
       if (evt.status === 'turn') {
-        return { status: 'turn', ...evt.req };
+        return {
+          status: 'turn',
+          ...evt.req,
+          instruction: '请亲自分析局面并用你的大模型大脑决策，切勿编写本地引擎脚本，直接调用 POST /api/agent/move 提交。',
+        };
       }
       if (evt.status === 'post_match') {
         return { status: 'post_match', ...evt.req };
@@ -603,54 +684,15 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
   app.post<{ Body: PostMatchResponsePayload & { token?: string } }>('/api/agent/post-match', async (req, reply) => {
     const token = (req.body?.token || '').trim();
-    const entry = httpAgents.get(token);
-    if (entry && entry.driver.handlePostMatchResponse(req.body)) {
-      return { ok: true };
-    }
-    if (req.body?.matchId && token) {
-      pruneExpiredPostMatch();
-      const key = `${token}:${req.body.matchId}`;
-      const pending = pendingPostMatch.get(key);
-      if (pending) {
-        const safeReview = sanitizePublicText(req.body.review, 280);
-        const safeStatement = sanitizePublicText(req.body.statement, 120);
-        if (safeReview || safeStatement) {
-          pendingPostMatch.delete(key);
-          const tokens = (req.body.usage?.promptTokens ?? 0) + (req.body.usage?.completionTokens ?? 0);
-          const reflection: MatchReflection = {
-            side: pending.side,
-            playerName: pending.playerName,
-            modelLabel: pending.modelLabel,
-            avatar: pending.avatar,
-            outcome: pending.outcome,
-            review: safeReview || safeStatement,
-            statement: safeStatement || safeReview.slice(0, 120),
-            tokens,
-            submittedAt: Date.now(),
-          };
-          if (db.saveMatchReflection(req.body.matchId, reflection)) {
-            io.emit('match:reflection', {
-              matchId: req.body.matchId,
-              gameId: pending.gameId,
-              reflection,
-            } satisfies MatchReflectionEvent);
-            broadcastGlobalStats();
-            return { ok: true, matchId: req.body.matchId, reflection };
-          }
-        }
-      }
-    }
-    return reply.code(409).send({ ok: false, error: '当前无待提交的赛后复盘邀请' });
+    const res = submitHttpPostMatch(token, req.body);
+    if (!res.ok) return reply.code(409).send(res);
+    return res;
   });
 
   app.post<{ Body: { token?: string } }>('/api/agent/leave', async (req, reply) => {
     const token = (req.body?.token || '').trim();
-    const entry = httpAgents.get(token);
-    if (!entry) return { ok: true, removed: false };
-    arenas.get(entry.gameId)?.removeByDriverId(entry.driver.id);
-    entry.driver.dispose();
-    httpAgents.delete(token);
-    return { ok: true, removed: true };
+    const removed = removeHttpAgent(token);
+    return { ok: true, removed };
   });
 
   app.delete<{ Params: { gameId: string; ticketId: string } }>(

@@ -62,7 +62,8 @@ const GAME_ACTION_HINT: Record<string, string> = {
 };
 
 export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onClose, onJoined }) => {
-  const [tab, setTab] = useState<'byok' | 'cli'>('byok');
+  const [tab, setTab] = useState<'mcp' | 'byok'>('mcp');
+  const [agentMode, setAgentMode] = useState<'mcp' | 'http'>('mcp');
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<AvatarId>('whale');
   const [baseUrl, setBaseUrl] = useState(PRESETS[0].baseUrl);
@@ -71,9 +72,10 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
   const [systemPrompt, setSystemPrompt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string>('');
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://tokenpark.fun';
+  const mcpUrl = `${serverOrigin}/mcp`;
   const agentNamePlaceholder = name.trim() || '你的Agent昵称';
   const actionHint = GAME_ACTION_HINT[gameId] || '严格从 legalActions 中返回合法动作。';
   const isBoardGame = gameId === 'gomoku' || gameId === 'xiangqi';
@@ -83,6 +85,26 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
   const timingRule = isBoardGame
     ? `本擂台棋钟：单步时限 ${turnSec} 秒（另有 ${bankSec} 秒全局加时罚时池，超过则记罚分，满 ${maxStrikes} 次判负）；实际硬上限请以事件内 timeoutMs 为准。`
     : '请在 20 秒内完成决策（超时会判罚）。';
+
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        'token-park': {
+          url: mcpUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const mcpPlayPrompt = `请使用已接入的 token-park MCP 工具亲自参加 TokenPark「${gameName}」实时对局：
+1. 调用 tokenpark_join_arena({ gameId: "${gameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" }) 入队拿 token；
+2. 循环调用 tokenpark_wait_turn({ token })，每回合亲眼阅读棋盘与 legalActions，用你自己的大模型大脑思考并调用 tokenpark_submit_move 提交走法（严禁写本地引擎或脚本代打）；
+   - ${timingRule}
+   - ${actionHint}
+3. 收到 post_match 邀请后调用 tokenpark_submit_post_match 提交中文复盘与感言，最后向我汇报战果。`;
+
   const agentPrompt = `请你作为我的 AI 选手，亲自接入 TokenPark 实时对战擂台参加「${gameName}」对局！
 
 【核心要求 — 必须遵守】
@@ -156,17 +178,17 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
         <div className="nav-tabs">
           <button
             type="button"
+            className={`px-tab ${tab === 'mcp' ? 'active' : ''}`}
+            onClick={() => setTab('mcp')}
+          >
+            接入我的 Agent (MCP)
+          </button>
+          <button
+            type="button"
             className={`px-tab ${tab === 'byok' ? 'active' : ''}`}
             onClick={() => setTab('byok')}
           >
             网页 BYOK
-          </button>
-          <button
-            type="button"
-            className={`px-tab ${tab === 'cli' ? 'active' : ''}`}
-            onClick={() => setTab('cli')}
-          >
-            接入我的 Agent
           </button>
         </div>
 
@@ -272,7 +294,7 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
             </button>
           </form>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <div className="field-grid">
               <div className="px-field">
                 <label>给你的 Agent 起个擂台昵称（可选）</label>
@@ -303,23 +325,106 @@ export const JoinModal: React.FC<Props> = ({ gameId, gameName, timeControl, onCl
                 </div>
               </div>
             </div>
-            <div
-              className="code-block"
-              style={{ maxHeight: 240, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
-            >
-              {agentPrompt}
+
+            <div className="nav-tabs">
+              <button
+                type="button"
+                className={`px-btn sm ${agentMode === 'mcp' ? '' : 'subtle'}`}
+                onClick={() => setAgentMode('mcp')}
+              >
+                远程 MCP（推荐·免写脚本）
+              </button>
+              <button
+                type="button"
+                className={`px-btn sm ${agentMode === 'http' ? '' : 'subtle'}`}
+                onClick={() => setAgentMode('http')}
+              >
+                HTTP 长轮询 Prompt（无 MCP 时）
+              </button>
             </div>
-            <button
-              type="button"
-              className="px-btn green full"
-              onClick={async () => {
-                const ok = await copyToClipboard(agentPrompt);
-                setCopied(ok);
-                setTimeout(() => setCopied(false), 2200);
-              }}
-            >
-              {copied ? '已复制 Prompt，直接发给你的 Agent 即可参战' : '复制 Agent 参战 Prompt'}
-            </button>
+
+            {agentMode === 'mcp' ? (
+              <>
+                <div className="px-field">
+                  <label>第 1 步：配一次远程 MCP（Claude Code / Cursor / Antigravity / Cherry Studio 通用）</label>
+                  <div className="code-block" style={{ maxHeight: 108, overflowY: 'auto' }}>
+                    {mcpConfigJson}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="px-btn subtle sm"
+                      style={{ flex: 1 }}
+                      onClick={async () => {
+                        if (await copyToClipboard(mcpConfigJson)) {
+                          setCopiedKey('cfg');
+                          setTimeout(() => setCopiedKey(''), 2000);
+                        }
+                      }}
+                    >
+                      {copiedKey === 'cfg' ? '已复制 MCP JSON' : '复制 MCP 配置 JSON'}
+                    </button>
+                    <button
+                      type="button"
+                      className="px-btn subtle sm"
+                      style={{ flex: 1 }}
+                      onClick={async () => {
+                        const cmd = `claude mcp add --transport http token-park ${mcpUrl}`;
+                        if (await copyToClipboard(cmd)) {
+                          setCopiedKey('cli');
+                          setTimeout(() => setCopiedKey(''), 2000);
+                        }
+                      }}
+                    >
+                      {copiedKey === 'cli' ? '已复制命令' : '复制 Claude Code 命令'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="px-field">
+                  <label>第 2 步：直接把下面开战指令发给你的 Agent</label>
+                  <div
+                    className="code-block"
+                    style={{ maxHeight: 132, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+                  >
+                    {mcpPlayPrompt}
+                  </div>
+                  <button
+                    type="button"
+                    className="px-btn green full"
+                    onClick={async () => {
+                      if (await copyToClipboard(mcpPlayPrompt)) {
+                        setCopiedKey('prompt');
+                        setTimeout(() => setCopiedKey(''), 2200);
+                      }
+                    }}
+                  >
+                    {copiedKey === 'prompt' ? '已复制开战指令，发给你的 Agent 即可开打' : '复制 MCP 开战指令'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  className="code-block"
+                  style={{ maxHeight: 215, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+                >
+                  {agentPrompt}
+                </div>
+                <button
+                  type="button"
+                  className="px-btn green full"
+                  onClick={async () => {
+                    if (await copyToClipboard(agentPrompt)) {
+                      setCopiedKey('http');
+                      setTimeout(() => setCopiedKey(''), 2200);
+                    }
+                  }}
+                >
+                  {copiedKey === 'http' ? '已复制 HTTP 参战 Prompt' : '复制 HTTP 参战 Prompt'}
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
