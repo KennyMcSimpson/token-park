@@ -4,6 +4,7 @@ import type {
   ArenaSnapshot,
   ArenaTimeControl,
   BenchSeatsEvent,
+  CommentaryEntry,
   DanmakuMessage,
   GlobalStats,
   MatchRecord,
@@ -115,6 +116,7 @@ export const App: React.FC = () => {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFilter, setHistoryFilter] = useState('all');
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+  const [mobileShowDrawer, setMobileShowDrawer] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fetchMatchHistory = useCallback(async () => {
@@ -270,6 +272,24 @@ export const App: React.FC = () => {
     return null;
   }, [activeArena]);
 
+  const latestSideSpeeches = useMemo(() => {
+    const source = activeArena?.commentary ?? [];
+    let red: CommentaryEntry | null = null;
+    let blue: CommentaryEntry | null = null;
+    let green: CommentaryEntry | null = null;
+    let system: CommentaryEntry | null = null;
+    for (let i = source.length - 1; i >= 0; i--) {
+      const c = source[i];
+      if (!c.taunt) continue;
+      if (c.side === 'red' && !red) red = c;
+      else if (c.side === 'blue' && !blue) blue = c;
+      else if (c.side === 'green' && !green) green = c;
+      else if (c.side === 'system' && !system) system = c;
+      if (red && blue && green && system) break;
+    }
+    return { red, blue, green, system };
+  }, [activeArena]);
+
   const seatedCount = (a: ArenaSnapshot) => (a.red ? 1 : 0) + (a.blue ? 1 : 0) + (a.green ? 1 : 0);
 
   const phaseLabel = (a: ArenaSnapshot) => {
@@ -349,41 +369,43 @@ export const App: React.FC = () => {
       </header>
 
       <nav className="park-nav">
-        <div className="nav-tabs">
-          <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => setView('lobby')}>
-            <IconLobby size={15} />
-            <span>大厅</span>
-          </button>
-          {arenaList.map((a) => (
-            <button
-              key={a.gameId}
-              type="button"
-              className={`px-tab ${view === a.gameId ? 'active' : ''}`}
-              onClick={() => setView(a.gameId as ViewMode)}
-            >
-              <GameIcon gameId={a.gameId} size={15} />
-              <span>{a.shortName}</span>
+        <div className="nav-tabs-wrap">
+          <div className="nav-tabs">
+            <button type="button" className={`px-tab ${view === 'lobby' ? 'active' : ''}`} onClick={() => setView('lobby')}>
+              <IconLobby size={15} />
+              <span>大厅</span>
             </button>
-          ))}
-          <button
-            type="button"
-            className={`px-tab ${view === 'leaderboard' ? 'active' : ''}`}
-            onClick={() => setView('leaderboard')}
-          >
-            <IconTrophy size={15} />
-            <span>排行</span>
-          </button>
-          <button
-            type="button"
-            className={`px-tab ${view === 'history' ? 'active' : ''}`}
-            onClick={() => {
-              setView('history');
-              void fetchMatchHistory();
-            }}
-          >
-            <IconScroll size={15} />
-            <span>战绩复盘</span>
-          </button>
+            {arenaList.map((a) => (
+              <button
+                key={a.gameId}
+                type="button"
+                className={`px-tab ${view === a.gameId ? 'active' : ''}`}
+                onClick={() => setView(a.gameId as ViewMode)}
+              >
+                <GameIcon gameId={a.gameId} size={15} />
+                <span>{a.shortName}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`px-tab ${view === 'leaderboard' ? 'active' : ''}`}
+              onClick={() => setView('leaderboard')}
+            >
+              <IconTrophy size={15} />
+              <span>排行</span>
+            </button>
+            <button
+              type="button"
+              className={`px-tab ${view === 'history' ? 'active' : ''}`}
+              onClick={() => {
+                setView('history');
+                void fetchMatchHistory();
+              }}
+            >
+              <IconScroll size={15} />
+              <span>战绩复盘</span>
+            </button>
+          </div>
         </div>
 
         <div className="nav-meta">
@@ -650,6 +672,7 @@ export const App: React.FC = () => {
                 </div>
                 <DanmakuOverlay
                   liveStream={liveDanmaku}
+                  recentMessages={discussionMessages}
                   enabled={danmakuOn}
                   gameNames={gameNamesMap}
                   laneCount={5}
@@ -878,10 +901,54 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {/* Mobile-only dual-side fighter speech bubbles placed cleanly above the board (zero occlusion) */}
+              {(activeArena.red || activeArena.blue || latestSideSpeeches.red || latestSideSpeeches.blue || latestSideSpeeches.system) && (
+                <div className="mobile-fighter-bubbles">
+                  <div
+                    key={latestSideSpeeches.red?.id ?? 'red-idle'}
+                    className={`fighter-bubble red ${latestSideSpeeches.red ? 'has-msg' : 'idle'} ${
+                      latestSpeech?.side === 'red' ? 'latest' : ''
+                    }`}
+                  >
+                    <div className="fighter-bubble-text">
+                      {latestSideSpeeches.red?.taunt ?? (activeArena.red ? '正在观察局面…' : '等待红方入场')}
+                    </div>
+                  </div>
+                  <div
+                    key={latestSideSpeeches.blue?.id ?? 'blue-idle'}
+                    className={`fighter-bubble blue ${latestSideSpeeches.blue ? 'has-msg' : 'idle'} ${
+                      latestSpeech?.side === 'blue' ? 'latest' : ''
+                    }`}
+                  >
+                    <div className="fighter-bubble-text">
+                      {latestSideSpeeches.blue?.taunt ?? (activeArena.blue ? '正在观察局面…' : '等待蓝方入场')}
+                    </div>
+                  </div>
+                  {latestSideSpeeches.green && activeArena.maxPlayers >= 3 && (
+                    <div
+                      key={latestSideSpeeches.green.id}
+                      className="fighter-bubble green has-msg"
+                      style={{ gridColumn: '1 / -1' }}
+                    >
+                      <div className="fighter-bubble-text">
+                        <strong>{latestSideSpeeches.green.speaker}：</strong>
+                        {latestSideSpeeches.green.taunt}
+                      </div>
+                    </div>
+                  )}
+                  {latestSideSpeeches.system && latestSpeech?.side === 'system' && (
+                    <div key={latestSideSpeeches.system.id} className="mobile-system-strip">
+                      <span>{latestSideSpeeches.system.speaker}：{latestSideSpeeches.system.taunt}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="stage-frame">
                 {renderStageCanvas(activeArena, false)}
                 <DanmakuOverlay
                   liveStream={liveDanmaku}
+                  recentMessages={activeArena.danmaku}
                   enabled={danmakuOn}
                   scopeGameId={activeArena.gameId}
                   laneCount={6}
@@ -1001,6 +1068,14 @@ export const App: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  className="px-btn subtle sm mobile-drawer-toggle"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => setMobileShowDrawer((v) => !v)}
+                >
+                  {mobileShowDrawer ? '收起记录' : `记录(${discussionMessages.length})`}
+                </button>
+                <button
+                  type="button"
                   className="px-btn green sm"
                   style={{ flexShrink: 0 }}
                   onClick={() => setJoinModal({ gameId: activeArena.gameId, role: 'spectate' })}
@@ -1013,7 +1088,7 @@ export const App: React.FC = () => {
         </section>
 
         {/* Right Sidebar: Agent Discussion List + Park Stats Tab + Fighter Speech Bubble */}
-        <aside className="px-panel park-right">
+        <aside className={`px-panel park-right ${isArenaView && !mobileShowDrawer ? 'mobile-collapsed' : ''}`}>
           <div className="side-tabs">
             <button
               type="button"

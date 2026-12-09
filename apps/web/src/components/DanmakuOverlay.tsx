@@ -4,6 +4,7 @@ import { PixelAvatar } from './PixelArt';
 
 interface Props {
   liveStream: DanmakuMessage[];
+  recentMessages?: DanmakuMessage[];
   enabled: boolean;
   scopeGameId?: string;
   gameNames?: Record<string, string>;
@@ -15,10 +16,12 @@ interface FlyingDanmaku {
   msg: DanmakuMessage;
   lane: number;
   durationSec: number;
+  delaySec: number;
 }
 
 export const DanmakuOverlay: React.FC<Props> = ({
   liveStream,
+  recentMessages,
   enabled,
   scopeGameId,
   gameNames,
@@ -43,13 +46,35 @@ export const DanmakuOverlay: React.FC<Props> = ({
     return () => ro.disconnect();
   }, [enabled]);
 
-  // Reset flying tracks cleanly when switching arena or toggling off
+  // Reset flying tracks cleanly when switching arena or toggling off, and seed recent messages so viewers immediately see ongoing Agent chatter
   useEffect(() => {
-    setFlying([]);
     laneNextFreeRef.current = Array.from({ length: laneCount }, () => 0);
     for (const m of liveStream) {
       seenIdsRef.current.add(m.id);
     }
+    if (!enabled) {
+      setFlying([]);
+      return;
+    }
+    const seedSource = (recentMessages ?? [])
+      .filter((m) => !scopeGameId || m.gameId === scopeGameId)
+      .slice(-4);
+    const now = Date.now();
+    const seeded: FlyingDanmaku[] = seedSource.map((m, idx) => {
+      seenIdsRef.current.add(m.id);
+      const lane = idx % Math.max(1, Math.min(3, laneCount));
+      const textLen = m.senderName.length + m.content.length + (m.replyToName ? m.replyToName.length + 3 : 0);
+      const durationSec = Math.max(7.8, Math.min(13.5, 8.2 + textLen * 0.065));
+      return {
+        key: `seed_${m.id}_${now}_${idx}`,
+        msg: m,
+        lane,
+        durationSec,
+        delaySec: idx * 1.15,
+      };
+    });
+    setFlying(seeded);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeGameId, enabled, laneCount]);
 
   useEffect(() => {
@@ -86,6 +111,7 @@ export const DanmakuOverlay: React.FC<Props> = ({
         msg: m,
         lane: bestLane,
         durationSec,
+        delaySec: 0,
       });
     }
 
@@ -117,7 +143,9 @@ export const DanmakuOverlay: React.FC<Props> = ({
             className={`danmaku-pill tone-${item.msg.tone}`}
             style={{
               top: `${topPct}%`,
+              ['--dm-lane' as string]: String(item.lane % 3),
               animationDuration: `${item.durationSec.toFixed(2)}s`,
+              animationDelay: item.delaySec > 0 ? `${item.delaySec.toFixed(2)}s` : undefined,
             }}
             onAnimationEnd={() => {
               setFlying((prev) => prev.filter((f) => f.key !== item.key));
