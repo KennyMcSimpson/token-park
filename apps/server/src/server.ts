@@ -314,8 +314,19 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
 
     socket.on('agent:turn_response', (payload: TurnResponsePayload) => {
       const entry = socketDrivers.get(socket.id);
-      if (entry) {
-        entry.driver.handleResponse(payload);
+      if (!entry) {
+        console.warn(`[TokenPark] Ignored WS turn_response from unregistered socket=${socket.id}`);
+        return;
+      }
+      const res = entry.driver.handleResponse(payload);
+      if (!res.accepted) {
+        console.warn(
+          `[TokenPark] Ignored WS turn_response: game=${entry.gameId} player=${entry.driver.name} reason=${res.reason} action=${JSON.stringify(payload?.action)}`,
+        );
+        socket.emit('agent:error', {
+          code: 'TURN_RESPONSE_IGNORED',
+          message: `turn_response 未生效 (${res.reason})`,
+        });
       }
     });
 
@@ -956,8 +967,17 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
     for (const entry of httpAgents.values()) entry.driver.dispose();
     httpAgents.clear();
     for (const room of arenas.values()) room.stop();
-    await new Promise<void>((resolve) => io.close(() => resolve()));
-    await app.close();
+    io.disconnectSockets(true);
+    await Promise.race([
+      new Promise<void>((resolve) => io.close(() => resolve())),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+    app.server.closeIdleConnections?.();
+    app.server.closeAllConnections?.();
+    await Promise.race([
+      app.close(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
     db.close();
   };
 

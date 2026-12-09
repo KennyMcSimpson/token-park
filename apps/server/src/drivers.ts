@@ -495,19 +495,38 @@ export class WsAgentDriver implements AgentDriver {
     }
   }
 
-  handleResponse(payload: TurnResponsePayload): void {
-    if (!this.pendingResolve) return;
-    if (payload.matchId !== this.pendingMatchId || payload.turn !== this.pendingTurn) return;
+  handleResponse(payload: TurnResponsePayload): { accepted: boolean; reason?: string } {
+    if (!this.pendingResolve) {
+      return { accepted: false, reason: 'no_pending_turn' };
+    }
+    const incomingMatchId = typeof payload?.matchId === 'string' ? payload.matchId.trim() : '';
+    if (incomingMatchId && incomingMatchId !== this.pendingMatchId) {
+      return {
+        accepted: false,
+        reason: `matchId_mismatch(got=${incomingMatchId},expected=${this.pendingMatchId})`,
+      };
+    }
+    if (payload?.turn !== undefined && payload?.turn !== null && String(payload.turn).trim() !== '') {
+      const incomingTurn = Number(payload.turn);
+      if (!Number.isFinite(incomingTurn) || incomingTurn !== this.pendingTurn) {
+        return {
+          accepted: false,
+          reason: `turn_mismatch(got=${String(payload.turn)},expected=${this.pendingTurn})`,
+        };
+      }
+    }
     const resolve = this.pendingResolve;
     this.pendingResolve = null;
-    const tokens = (payload.usage?.promptTokens ?? 0) + (payload.usage?.completionTokens ?? 0);
+    this.pendingTurnReq = null;
+    const tokens = (payload?.usage?.promptTokens ?? 0) + (payload?.usage?.completionTokens ?? 0);
     resolve({
-      rawAction: String(payload.action ?? ''),
-      thought: sanitizePublicText(payload.thought, 90),
-      taunt: sanitizePublicText(payload.taunt, 50),
+      rawAction: String(payload?.action ?? ''),
+      thought: sanitizePublicText(payload?.thought, 90),
+      taunt: sanitizePublicText(payload?.taunt, 50),
       tokens: tokens || 120,
       latencyMs: Date.now() - this.pendingStart,
     });
+    return { accepted: true };
   }
 
   async requestTurn(

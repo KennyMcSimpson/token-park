@@ -6,8 +6,17 @@ const HOST = process.env.HOST || '0.0.0.0';
 async function main(): Promise<void> {
   const server = await createParkServer();
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceExit = setTimeout(() => {
+      console.warn('[TokenPark] Shutdown timeout reached, forcing exit');
+      process.exit(0);
+    }, 4000);
+    forceExit.unref?.();
     await server.close();
+    clearTimeout(forceExit);
     process.exit(0);
   };
 
