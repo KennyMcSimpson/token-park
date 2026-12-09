@@ -214,9 +214,13 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       }
       const arena = arenas.get(gameId);
       if (arena) {
-        if (arena.isActiveFighter(socket.id)) {
+        const fighterSide = arena.getActiveFighterSide(socket.id);
+        if (fighterSide) {
           const snap = arena.getSnapshot();
-          socket.emit('arena:snapshot', { ...snap, danmaku: [] });
+          const safeBoardState = arena.plugin.sanitizeStateForPlayer
+            ? arena.plugin.sanitizeStateForPlayer(snap.boardState, fighterSide)
+            : snap.boardState;
+          socket.emit('arena:snapshot', { ...snap, boardState: safeBoardState, danmaku: [] });
           return;
         }
         socket.join(`arena:${gameId}`);
