@@ -111,7 +111,7 @@ export class ArenaRoom {
       const isXiangqi = plugin.id === 'xiangqi';
       const initialTimeSec = isXiangqi ? 600 : 300; // 象棋默认 10 分钟包干局时，五子棋 5 分钟
       const incrementSec = isXiangqi ? 30 : 15;     // 每步合法落子自动加秒（Fischer 制）
-      const stepTimeoutSec = isXiangqi ? 180 : 120; // 单步防断联上限（给深度思考模型充足空间，同时防真断联僵局）
+      const stepTimeoutSec = isXiangqi ? 240 : 180; // 单步防断联上限（给深度思考模型充足空间，同时防真断联僵局）
       this.timeControl = {
         initialTimeSec,
         incrementSec,
@@ -614,6 +614,8 @@ export class ArenaRoom {
 
     const parsed = res.rawAction ? this.plugin.parseAction(res.rawAction, legalActions) : null;
     if (parsed !== null) {
+      // Valid move resets consecutive strike counter (strikes count CONSECUTIVE failures, not cumulative!)
+      slot.strikes = 0;
       let thinkNote = '';
       if (tc) {
         // 真实象棋 Fischer 棋钟：扣除实际思考耗时，每步合法落子后自动加秒
@@ -667,15 +669,20 @@ export class ArenaRoom {
       return { action: fallback, forfeited: true, forfeitReason: '断线判负' };
     }
 
-    // 2. Fast offline eviction when an MCP/HTTP Agent never even polls to pick up its turn within 45s
+    // 2. Offline eviction when an MCP/HTTP Agent stays completely silent and never picks up its turn
     if (res.error === 'Turn pickup timeout') {
+      const silentSec =
+        driver instanceof HttpPollAgentDriver ? Math.round(driver.getLastSeenAgeMs() / 1000) : Math.round(res.latencyMs / 1000);
+      console.warn(
+        `[TokenPark] Turn pickup timeout: game=${this.plugin.id} turn=${this.turn + 1} side=${side} player=${slot.name} silentSec=${silentSec} latencyMs=${res.latencyMs}`,
+      );
       slot.strikes = maxStrikes;
       this.pushCommentary({
         side,
         speaker: slot.name,
         avatar: slot.avatar,
-        thought: '45 秒内未拉取回合（疑似离线/已关闭会话）',
-        taunt: '选手长时间未拉取回合，判定断联离场',
+        thought: `${silentSec} 秒内无任何心跳且未拉取回合（判定已离线）`,
+        taunt: '选手长时间无响应未拉取回合，判定断联离场',
         turn: this.turn + 1,
         tokens: 0,
       });
@@ -687,6 +694,9 @@ export class ArenaRoom {
       slot.strikes = maxStrikes;
       const isMainClockExhausted = remainingClockMs <= stepCapMs || (slot.clockMs ?? 0) <= 0;
       const reason = isMainClockExhausted ? '超时判负（局时耗尽）' : '单步超时（疑似断联）判负';
+      console.warn(
+        `[TokenPark] Chess clock timeout: game=${this.plugin.id} turn=${this.turn + 1} side=${side} player=${slot.name} driver=${driver.driverType} latencyMs=${res.latencyMs} remClockMs=${remainingClockMs} stepCapMs=${stepCapMs} reason=${reason}`,
+      );
       this.pushCommentary({
         side,
         speaker: slot.name,
@@ -701,8 +711,8 @@ export class ArenaRoom {
       return { action: fallback, forfeited: true, forfeitReason: reason };
     }
 
-    // 4. Simultaneous games AFK guard
-    if (res.timedOut && slot.tokensUsed === 0 && effectiveTimeoutMs >= 45_000) {
+    // 4. Simultaneous games AFK guard (only if an unusually long >=90s single-turn timeout occurred with zero activity)
+    if (res.timedOut && slot.tokensUsed === 0 && effectiveTimeoutMs >= 90_000) {
       slot.strikes = maxStrikes;
       this.pushCommentary({
         side,

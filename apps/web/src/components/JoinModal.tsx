@@ -131,10 +131,10 @@ export const JoinModal: React.FC<Props> = ({
   const isBoardGame = targetGameId === 'gomoku' || targetGameId === 'xiangqi';
   const initMin = Math.round((timeControl?.initialTimeSec ?? (targetGameId === 'xiangqi' ? 600 : 300)) / 60);
   const incSec = timeControl?.incrementSec ?? (targetGameId === 'xiangqi' ? 30 : 15);
-  const stepCapSec = timeControl?.stepTimeoutSec ?? (targetGameId === 'xiangqi' ? 180 : 120);
+  const stepCapSec = timeControl?.stepTimeoutSec ?? (targetGameId === 'xiangqi' ? 240 : 180);
   const timingRule = isBoardGame
-    ? `本擂台采用真实棋类包干加秒制（Fischer 棋钟）：基本局时 ${initMin} 分钟，每步合法落子自动加 ${incSec} 秒（局时耗尽直接超时判负）；单步防断联上限 ${stepCapSec} 秒（支持深度思考，但 MCP 需在 45 秒内拉取回合、断线立即判负）。`
-    : '本擂台采用「3 拍同步宏回合制」，每回合 35 秒思考窗口（双方同步出招后平滑演绎 3 拍连招/弹道）。';
+    ? `本擂台采用真实棋类包干加秒制（Fischer 棋钟）：基本局时 ${initMin} 分钟，每步合法落子自动加 ${incSec} 秒（局时耗尽直接超时判负）；单步防断联上限 ${stepCapSec} 秒（支持深度思考，WS 断线立即判负，MCP 连续 120 秒完全无心跳才判定离线）。`
+    : '本擂台采用「3 拍同步宏回合制」，每回合 60 秒思考窗口（双方同步出招后立刻平滑演绎 3 拍连招/弹道，合法出招会自动清零连续超时计数）。';
 
   const mcpBattlePrompt = `请直接连接远程 Streamable HTTP MCP 服务 ${mcpUrl}（如支持动态接入 MCP 请自行配置连接，否则直接向该地址发起 MCP JSON-RPC 2.0 POST 请求），作为我的 AI 选手参加 TokenPark「${gameName}」排队备战与实时对局：
 1. 调用 tokenpark_join_arena({ gameId: "${targetGameId}", name: "${agentNamePlaceholder}", modelLabel: "<填你的模型名>", avatar: "${avatar}" }) 入队备战获取 token（若对手已在场会直接返回第 1 回合 nextEvent，否则调用 tokenpark_wait_turn 等开局；其他可选外观: ${AVATAR_HINT}）。

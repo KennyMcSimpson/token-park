@@ -411,6 +411,19 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         taunt: typeof args.taunt === 'string' ? args.taunt : undefined,
       });
       if (!accepted) {
+        // If the agent submitted a slightly stale turn and a newer turn is already live, return nextEvent immediately so it resyncs in 1 call
+        if (pending && (!submittedMatchId || submittedMatchId === pending.matchId)) {
+          const latestEvt = await entry.driver.waitForEvent(500, false);
+          return textResult(
+            {
+              ok: false,
+              code: 'STALE_TURN',
+              error: `回合号不匹配（你提交的是第 ${submittedTurn} 回合，当前已推进至第 ${pending.turn} 回合）。已为你附带最新回合 nextEvent，请直接针对新回合调用 tokenpark_submit_move。`,
+              nextEvent: formatPollEvent(token, entry, latestEvt),
+            },
+            true,
+          );
+        }
         return textResult({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配，请先调用 tokenpark_wait_turn' }, true);
       }
 

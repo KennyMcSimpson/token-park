@@ -159,6 +159,19 @@ describe('WsAgentDriver timeout & disconnect handling', () => {
       const rThink = await pThink;
       expect(rThink.rawAction).toBe('h2e2');
       expect(rThink.timedOut).toBeUndefined();
+
+      // Case 3: Agent was recently active (touch() called at t=6s) -> NOT falsely evicted at t=10s; still survives to pick up at t=14s!
+      const recentDrv = new HttpPollAgentDriver('http_recent', 'tok_recent', 'RecentActive', 'm', 'star', 'xiangqi', 360_000, 10_000);
+      const pRecent = recentDrv.requestTurn(xiangqiPlugin, state, 'red', legal, 'm_recent', 1, 180_000);
+      await vi.advanceTimersByTimeAsync(6_000);
+      recentDrv.touch(); // e.g., submitted post-match review or called tokenpark_say
+      await vi.advanceTimersByTimeAsync(7_000); // t=13s (>10s since turn start, only 7s since lastSeenAt)
+      const recentEvt = await recentDrv.waitForEvent(500);
+      expect(recentEvt.status).toBe('turn');
+      expect(recentDrv.handleResponse({ matchId: 'm_recent', turn: 1, action: 'h2e2' })).toBe(true);
+      const rRecent = await pRecent;
+      expect(rRecent.rawAction).toBe('h2e2');
+      expect(rRecent.timedOut).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

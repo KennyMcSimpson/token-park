@@ -689,12 +689,16 @@ export class HttpPollAgentDriver implements AgentDriver {
     public readonly modelLabel: string,
     public readonly avatar: AvatarId,
     public readonly gameId: string,
-    private readonly idleTtlMs = 360_000,
-    private readonly pickupTimeoutMs = 45_000,
+    private readonly idleTtlMs = 420_000,
+    private readonly pickupTimeoutMs = 120_000,
   ) {}
 
   get socketId(): string {
     return this.token;
+  }
+
+  getLastSeenAgeMs(): number {
+    return Math.max(0, Date.now() - this.lastSeenAt);
   }
 
   getPendingTurnReq(): TurnRequestPayload | null {
@@ -866,21 +870,30 @@ export class HttpPollAgentDriver implements AgentDriver {
         }
       };
 
-      // Fast offline detection: if an MCP/HTTP Agent never even polls to pick up its turn within 45s, evict cleanly
+      // Offline detection: only evict for unpicked turn if the MCP/HTTP Agent has been completely silent for pickupTimeoutMs
+      // (prevents false kicks right after post-match reviews or between slow LLM tool-call cycles!)
       if (this.pickupTimeoutMs > 0 && this.pickupTimeoutMs < effectiveTimeout) {
-        pickupTimer = setTimeout(() => {
-          if (!this.pendingTurnDelivered) {
-            finish({
-              rawAction: '',
-              thought: '',
-              taunt: '',
-              tokens: 0,
-              latencyMs: Date.now() - this.pendingTurnStart,
-              timedOut: true,
-              error: 'Turn pickup timeout',
-            });
-          }
-        }, this.pickupTimeoutMs);
+        const schedulePickupCheck = (delayMs: number) => {
+          pickupTimer = setTimeout(() => {
+            if (settled || this.pendingTurnDelivered) return;
+            const silentMs = Date.now() - this.lastSeenAt;
+            if (silentMs >= this.pickupTimeoutMs) {
+              finish({
+                rawAction: '',
+                thought: '',
+                taunt: '',
+                tokens: 0,
+                latencyMs: Date.now() - this.pendingTurnStart,
+                timedOut: true,
+                error: 'Turn pickup timeout',
+              });
+            } else {
+              const remainSilentMs = Math.max(1000, this.pickupTimeoutMs - silentMs);
+              schedulePickupCheck(remainSilentMs);
+            }
+          }, delayMs);
+        };
+        schedulePickupCheck(this.pickupTimeoutMs);
       }
 
       const timer = setTimeout(() => {
