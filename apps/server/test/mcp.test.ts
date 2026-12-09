@@ -59,6 +59,22 @@ describe('Streamable HTTP MCP Server (/mcp)', () => {
       expect(t1.data.status).toBe('turn');
       expect(String(t1.data.instruction)).toContain('禁止写本地搜索引擎');
 
+      // Submitting an illegal move via MCP is rejected BEFORE penalty so the agent can self-correct without losing the turn
+      const badMove = await callTool(
+        'tokenpark_submit_move',
+        {
+          token: token1,
+          matchId: t1.data.matchId,
+          turn: t1.data.turn,
+          action: 'Z99',
+          waitSec: 0,
+        },
+        init.sid,
+      );
+      expect(badMove.isError).toBe(true);
+      expect(badMove.data.code).toBe('ILLEGAL_ACTION');
+      expect(Array.isArray(badMove.data.legalActions)).toBe(true);
+
       const m1 = await callTool(
         'tokenpark_submit_move',
         {

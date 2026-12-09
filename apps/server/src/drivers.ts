@@ -451,11 +451,13 @@ export class WsAgentDriver implements AgentDriver {
   readonly isBot = false;
   readonly driverType: DriverType = 'ws';
   private pendingResolve: ((res: DriverTurnResult) => void) | null = null;
+  private pendingTurnReq: TurnRequestPayload | null = null;
   private pendingMatchId = '';
   private pendingTurn = -1;
   private pendingStart = 0;
   private pendingPostMatchResolve: ((res: DriverPostMatchResult | null) => void) | null = null;
   private pendingPostMatchId = '';
+  private disposed = false;
 
   constructor(
     public readonly id: string,
@@ -470,7 +472,15 @@ export class WsAgentDriver implements AgentDriver {
   }
 
   isConnected(): boolean {
-    return this.socket.connected;
+    return !this.disposed && this.socket.connected;
+  }
+
+  resendPendingTurn(): boolean {
+    if (this.disposed || !this.socket.connected || !this.pendingTurnReq || !this.pendingResolve) {
+      return false;
+    }
+    this.socket.emit('agent:turn_request', this.pendingTurnReq);
+    return true;
   }
 
   notifyMatchStart(matchId: string, side: Side, opponent: string): void {
@@ -556,11 +566,13 @@ export class WsAgentDriver implements AgentDriver {
         this.socket.off?.('disconnect', onDisconnect);
         if (this.pendingResolve === finish) {
           this.pendingResolve = null;
+          this.pendingTurnReq = null;
         }
         resolve(res);
       };
 
       this.pendingResolve = finish;
+      this.pendingTurnReq = req;
       this.socket.once?.('disconnect', onDisconnect);
 
       timer = setTimeout(() => {
@@ -626,6 +638,8 @@ export class WsAgentDriver implements AgentDriver {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.pendingTurnReq = null;
     if (this.pendingResolve) {
       const resolve = this.pendingResolve;
       this.pendingResolve = null;
@@ -681,6 +695,10 @@ export class HttpPollAgentDriver implements AgentDriver {
 
   get socketId(): string {
     return this.token;
+  }
+
+  getPendingTurnReq(): TurnRequestPayload | null {
+    return this.pendingTurnReq;
   }
 
   touch(): void {

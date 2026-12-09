@@ -369,11 +369,44 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
       if (!entry) {
         return textResult({ error: '无效或已过期的 token' }, true);
       }
+      const arena = ctx.arenas.get(entry.gameId);
       const submittedTurn = Number(args.turn ?? -1);
+      const submittedMatchId = String(args.matchId || '');
+      const rawAction = String(args.action || '');
+      let submitAction = rawAction;
+
+      // Pre-validate against pending turn's legalActions so a typo/illegal move never burns a strike or plays a random fallback move
+      const pending = entry.driver.getPendingTurnReq();
+      if (
+        arena &&
+        pending &&
+        (!submittedMatchId || submittedMatchId === pending.matchId) &&
+        (submittedTurn === -1 || submittedTurn === pending.turn)
+      ) {
+        const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
+        if (parsed === null) {
+          console.warn(
+            `[TokenPark] Rejected illegal MCP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
+          );
+          return textResult(
+            {
+              ok: false,
+              code: 'ILLEGAL_ACTION',
+              error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。本回合尚未结束且未扣罚分，请立刻从下方 legalActions 重新选择并再次调用 tokenpark_submit_move。`,
+              matchId: pending.matchId,
+              turn: pending.turn,
+              legalActions: pending.legalActions,
+            },
+            true,
+          );
+        }
+        submitAction = String(parsed);
+      }
+
       const accepted = entry.driver.handleResponse({
-        matchId: String(args.matchId || ''),
+        matchId: submittedMatchId,
         turn: submittedTurn,
-        action: String(args.action || ''),
+        action: submitAction,
         thought: typeof args.thought === 'string' ? args.thought : undefined,
         taunt: typeof args.taunt === 'string' ? args.taunt : undefined,
       });
@@ -381,7 +414,6 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: McpBridgeContext): 
         return textResult({ ok: false, error: '当前无待响应回合或 matchId/turn 不匹配，请先调用 tokenpark_wait_turn' }, true);
       }
 
-      const arena = ctx.arenas.get(entry.gameId);
       const defaultWaitSec = arena?.plugin.turnMode === 'simultaneous' ? 18 : 15;
       const rawWaitSec = args.waitSec !== undefined ? Number(args.waitSec) : defaultWaitSec;
       const waitMs = Number.isFinite(rawWaitSec) ? Math.max(0, Math.min(25_000, Math.round(rawWaitSec * 1000))) : defaultWaitSec * 1000;

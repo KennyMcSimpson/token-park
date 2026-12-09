@@ -644,8 +644,16 @@ export class ArenaRoom {
     const fallback = legalActions[Math.floor(Math.random() * legalActions.length)];
     const maxStrikes = tc ? tc.maxStrikes : MAX_STRIKES;
 
-    // 1. Immediate eviction when socket/session disconnects mid-turn
-    if (!driver.isConnected() || res.error === 'Socket disconnected') {
+    // 1. Immediate eviction when socket/session disconnects or is disposed mid-turn
+    if (
+      !driver.isConnected() ||
+      res.error === 'Socket disconnected' ||
+      res.error === 'Disposed' ||
+      res.error === 'Driver disposed'
+    ) {
+      console.warn(
+        `[TokenPark] Turn disconnect: game=${this.plugin.id} turn=${this.turn + 1} side=${side} player=${slot.name} driver=${driver.driverType} error=${res.error ?? 'disconnected'}`,
+      );
       slot.strikes = maxStrikes;
       this.pushCommentary({
         side,
@@ -710,11 +718,14 @@ export class ArenaRoom {
 
     // 5. Illegal action output while still online (strikes up to maxStrikes)
     slot.strikes += 1;
+    console.warn(
+      `[TokenPark] Turn illegal: game=${this.plugin.id} turn=${this.turn + 1} side=${side} player=${slot.name} driver=${driver.driverType} rawAction=${JSON.stringify(res.rawAction)} error=${res.error ?? 'illegal_action'} timedOut=${Boolean(res.timedOut)} latencyMs=${res.latencyMs} strikes=${slot.strikes}/${maxStrikes} fallback=${fallback}`,
+    );
     this.pushCommentary({
       side,
       speaker: slot.name,
       avatar: slot.avatar,
-      thought: res.error ? `状态异常 (${res.error})` : '输出非法指令',
+      thought: res.error ? `状态异常 (${res.error})` : `输出非法指令 (${res.rawAction ? res.rawAction.slice(0, 24) : '空'})`,
       taunt: tc
         ? `非法指令罚分 (${slot.strikes}/${maxStrikes})，系统暂代 ${fallback}`
         : `AI 思考卡壳 (${slot.strikes}/${maxStrikes})，系统代走 ${fallback}`,

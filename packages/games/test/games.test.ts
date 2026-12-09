@@ -36,6 +36,11 @@ describe('Xiangqi Plugin', () => {
     expect(legal.length).toBe(44);
     expect(legal).toContain('h2e2'); // 炮二平五
     expect(legal).toContain('h0g2'); // 马二进三
+    expect(xiangqiPlugin.parseAction('h2-e2', legal)).toBe('h2e2');
+    expect(xiangqiPlugin.parseAction('h2->e2', legal)).toBe('h2e2');
+    expect(xiangqiPlugin.parseAction('H2→E2', legal)).toBe('h2e2');
+    expect(xiangqiPlugin.parseAction('h2 e2', legal)).toBe('h2e2');
+    expect(xiangqiPlugin.parseAction('move h0 to g2', legal)).toBe('h0g2');
   });
 
   it('plays valid multi-turn demo sequence without illegal moves', () => {

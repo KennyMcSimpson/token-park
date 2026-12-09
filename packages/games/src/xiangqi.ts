@@ -1371,6 +1371,12 @@ export const xiangqiPlugin: GamePlugin<XiangqiState, string> = {
     }
     const m = clean.match(/\b([a-i][0-9][a-i][0-9])\b/);
     if (m && legalSet.has(m[1])) return m[1];
+    // Tolerate common LLM separators like "h2-e2", "h2->e2", "h2→e2", "h2 e2", "h2 to e2"
+    const sep = clean.match(/\b([a-i][0-9])\s*(?:->|→|-|—|to|\s)\s*([a-i][0-9])\b/);
+    if (sep) {
+      const joined = `${sep[1]}${sep[2]}`;
+      if (legalSet.has(joined)) return joined;
+    }
     return null;
   },
 

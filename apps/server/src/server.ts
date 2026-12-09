@@ -242,7 +242,26 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
         socket.emit('agent:error', { message: 'Unknown gameId' });
         return;
       }
+
+      // Guard against duplicate agent:join_queue from an already-fighting socket (prevents self-dispose & double-queueing!)
+      const activeFightingArena = Array.from(arenas.values()).find((a) => a.isActiveFighter(socket.id));
       const prev = socketDrivers.get(socket.id);
+      if (activeFightingArena && prev) {
+        if (activeFightingArena.plugin.id === payload.gameId) {
+          console.warn(
+            `[TokenPark] Ignored duplicate agent:join_queue from active fighter ${prev.driver.name} (${payload.gameId})`,
+          );
+          socket.emit('agent:queued', { ticketId: 'active', position: 0, alreadyPlaying: true });
+          prev.driver.resendPendingTurn();
+          return;
+        }
+        socket.emit('agent:error', {
+          code: 'IN_MATCH',
+          message: `你当前正在 ${activeFightingArena.plugin.shortName} 对局中，请先完赛再切换擂台`,
+        });
+        return;
+      }
+
       if (prev) {
         arenas.get(prev.gameId)?.removeByDriverId(prev.driver.id);
         prev.driver.dispose();
@@ -825,10 +844,39 @@ export async function createParkServer(options: CreateParkServerOptions = {}): P
       const token = (req.body?.token || '').trim();
       const entry = httpAgents.get(token);
       if (!entry) return reply.code(404).send({ error: '无效或已过期的 Agent token' });
+
+      const arena = arenas.get(entry.gameId);
+      const pending = entry.driver.getPendingTurnReq();
+      const rawAction = String(req.body?.action ?? '');
+      let submitAction = rawAction;
+
+      if (
+        arena &&
+        pending &&
+        (!req.body?.matchId || req.body.matchId === pending.matchId) &&
+        (req.body?.turn === undefined || Number(req.body.turn) === pending.turn)
+      ) {
+        const parsed = rawAction ? arena.plugin.parseAction(rawAction, pending.legalActions) : null;
+        if (parsed === null) {
+          console.warn(
+            `[TokenPark] Rejected illegal HTTP move before penalty: game=${entry.gameId} turn=${pending.turn} player=${entry.driver.name} rawAction=${JSON.stringify(rawAction)}`,
+          );
+          return reply.code(400).send({
+            ok: false,
+            code: 'ILLEGAL_ACTION',
+            error: `非法走法 "${rawAction}"，不在本回合合法走法列表中。请从 legalActions 重新选择并立刻重提（不扣罚分）。`,
+            matchId: pending.matchId,
+            turn: pending.turn,
+            legalActions: pending.legalActions,
+          });
+        }
+        submitAction = String(parsed);
+      }
+
       const accepted = entry.driver.handleResponse({
         matchId: req.body?.matchId ?? '',
         turn: Number(req.body?.turn ?? -1),
-        action: String(req.body?.action ?? ''),
+        action: submitAction,
         thought: req.body?.thought,
         taunt: req.body?.taunt,
         usage: req.body?.usage,

@@ -301,7 +301,17 @@ describe('Bench & Danmaku End-to-End Integration', () => {
     const firstTurnPromise = waitForEvent<TurnRequestPayload>(redFighter, 'agent:turn_request');
     redFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'RedXiangqi', modelLabel: 'm-red', avatar: 'knight' });
     blueFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'BlueXiangqi', modelLabel: 'm-blue', avatar: 'wizard' });
-    await firstTurnPromise;
+    const firstTurn = await firstTurnPromise;
+
+    // Duplicate agent:join_queue on the same active fighting socket must NOT self-dispose or double-enqueue
+    const resentTurnPromise = waitForEvent<TurnRequestPayload>(redFighter, 'agent:turn_request');
+    redFighter.emit('agent:join_queue', { gameId: 'xiangqi', name: 'RedXiangqi', modelLabel: 'm-red', avatar: 'knight' });
+    const resentTurn = await resentTurnPromise;
+    expect(resentTurn.matchId).toBe(firstTurn.matchId);
+    expect(resentTurn.turn).toBe(firstTurn.turn);
+    const snapAfterDup = (await (await fetch(`${baseUrl}/api/arenas/xiangqi`)).json()) as ArenaSnapshot;
+    expect(snapAfterDup.red?.strikes).toBe(0);
+    expect(snapAfterDup.queue).toHaveLength(0);
 
     // Active fighter trying to join bench during match is still rejected with IN_MATCH (cannot peek spectator analysis)
     const fighterJoinRes = (await redFighter.emitWithAck('bench:join', {
